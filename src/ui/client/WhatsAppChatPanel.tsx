@@ -1,10 +1,11 @@
 import { useState, useEffect, useRef } from 'react'
 import {
-  Sparkles, Send, CheckCheck, Shield, Phone, Video,
-  Search, Paperclip, Smile, Mic, Building2,
+  Sparkles, Send, CheckCheck, Shield,
+  Paperclip, Smile, Building2,
   FileText, CheckCircle2, QrCode, ExternalLink, X, RefreshCw,
   MapPin
 } from 'lucide-react'
+import { api } from '../App'
 
 export type ChatMessage = {
   id?: string
@@ -44,8 +45,16 @@ export function WhatsAppChatPanel({ lead, onRequestAgencyChange }: WhatsAppChatP
   const [isTyping, setIsTyping] = useState(false)
   const [showMetaModal, setShowMetaModal] = useState(false)
   const [activeAttachmentMenu, setActiveAttachmentMenu] = useState(false)
+  const [waStatus, setWaStatus] = useState<{ status: string; business_name?: string; configured?: boolean } | null>(null)
+  const [chatError, setChatError] = useState('')
   const [loadingHistory, setLoadingHistory] = useState(false)
   const messagesEndRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    api<{ status: string; business_name?: string; configured?: boolean }>('/integrations/whatsapp/status')
+      .then(setWaStatus)
+      .catch(() => {})
+  }, [])
 
   // Scroll to bottom on new messages
   const scrollToBottom = () => {
@@ -56,13 +65,13 @@ export function WhatsAppChatPanel({ lead, onRequestAgencyChange }: WhatsAppChatP
   useEffect(() => {
     let cancelled = false
     setLoadingHistory(true)
+    setChatError('')
 
-    fetch(`/api/v1/leads/${lead.id}/conversation`)
-      .then(res => res.json())
+    api<{ messages: Array<{ id: string; sender_type: string; content: string; created_at: string }> }>(`/leads/${lead.id}/conversation`)
       .then(data => {
         if (cancelled) return
-        if (data?.data?.messages && Array.isArray(data.data.messages) && data.data.messages.length > 0) {
-          const formatted: ChatMessage[] = data.data.messages.map((m: { id: string; sender_type: string; content: string; created_at: string }) => {
+        if (data?.messages && Array.isArray(data.messages) && data.messages.length > 0) {
+          const formatted: ChatMessage[] = data.messages.map((m) => {
             const date = new Date(m.created_at)
             const timeStr = isNaN(date.getTime())
               ? '10:42 AM'
@@ -77,32 +86,21 @@ export function WhatsAppChatPanel({ lead, onRequestAgencyChange }: WhatsAppChatP
           })
           setMessages(formatted)
         } else {
-          // Default contextual seed for lead
-          setMessages([
-            {
-              sender: 'lead',
-              text: `Hi! I submitted an enquiry for ${lead.company}: "${lead.service}". Looking forward to hearing from your broker team.`,
-              time: '10:15 AM',
-              status: 'read'
-            },
-            {
-              sender: 'assistant',
-              text: `Hello ${lead.name.split(' ')[0]}! Welcome to Prestige Luxury Realty. We have confirmed your inquiry. Would you prefer a private walkthrough or a direct consultation with our acquisitions director?`,
-              time: '10:16 AM',
-              status: 'read'
-            }
-          ])
+          setMessages([])
         }
         setLoadingHistory(false)
       })
-      .catch(() => {
-        if (!cancelled) setLoadingHistory(false)
+      .catch((err: Error) => {
+        if (!cancelled) {
+          setChatError(err.message || 'Unable to load conversation history.')
+          setLoadingHistory(false)
+        }
       })
 
     return () => {
       cancelled = true
     }
-  }, [lead.id, lead.name, lead.service, lead.company])
+  }, [lead.id])
 
   useEffect(() => {
     scrollToBottom()
@@ -112,70 +110,50 @@ export function WhatsAppChatPanel({ lead, onRequestAgencyChange }: WhatsAppChatP
   const handleSendMessage = async (textToSend?: string) => {
     const text = (textToSend ?? inputText).trim()
     if (!text) return
+    setChatError('')
 
     const now = new Date()
     const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 
-    const optimisticMsg: ChatMessage = {
-      sender: 'human',
-      text,
-      time: timeStr,
-      status: 'delivered'
-    }
-
-    setMessages(prev => [...prev, optimisticMsg])
-    if (!textToSend) setInputText('')
-
     try {
-      await fetch(`/api/v1/leads/${lead.id}/conversation/messages`, {
+      const saved = await api<{ id: string }>(`/leads/${lead.id}/conversation/messages`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           sender_type: 'human',
           content: text,
           review_state: 'approved'
         })
       })
+      setMessages(prev => [...prev, { id: saved?.id, sender: 'human', text, time: timeStr, status: 'delivered' }])
+      if (!textToSend) setInputText('')
     } catch (e) {
-      console.error('Failed to persist message:', e)
+      setChatError(e instanceof Error ? e.message : 'Failed to send message.')
     }
   }
 
   // Generate an AI response via the real AI provider API
   const handleGenerateAiReply = async () => {
     setIsTyping(true)
+    setChatError('')
     const now = new Date()
     const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 
     try {
-      const res = await fetch(`/api/v1/leads/${lead.id}/conversation/ai-reply`, { method: 'POST' })
-      const data = await res.json()
-      setIsTyping(false)
-
-      const replyContent = data?.data?.content ??
-        `Hi ${lead.name.split(' ')[0]}, thank you for confirming. I have reserved Thursday at 11:00 AM on your calendar for a private walkthrough. Our Senior Broker Christian Sterling will host you.`
-
-      setMessages(prev => [
-        ...prev,
-        {
-          id: data?.data?.id,
-          sender: 'assistant',
-          text: replyContent,
-          time: timeStr,
-          status: 'read'
-        }
-      ])
-    } catch {
+      const data = await api<{ id?: string; content: string }>(`/leads/${lead.id}/conversation/ai-reply`, { method: 'POST' })
       setIsTyping(false)
       setMessages(prev => [
         ...prev,
         {
+          id: data?.id,
           sender: 'assistant',
-          text: `Hi ${lead.name.split(' ')[0]}, I have reviewed your acquisition criteria. The exclusive dossier has been dispatched to your WhatsApp. Our executive broker looks forward to greeting you!`,
+          text: data.content,
           time: timeStr,
           status: 'read'
         }
       ])
+    } catch (err) {
+      setIsTyping(false)
+      setChatError(err instanceof Error ? err.message : 'Unable to generate AI reply right now.')
     }
   }
 
@@ -242,10 +220,10 @@ export function WhatsAppChatPanel({ lead, onRequestAgencyChange }: WhatsAppChatP
             type="button"
             className="wa-api-status-pill"
             onClick={() => setShowMetaModal(true)}
-            title="Inspect Meta Cloud API Webhook"
+            title="View Messaging Channel Status"
           >
             <span className="pulse-emerald-dot" />
-            <span>WhatsApp Cloud API: <strong>Connected</strong></span>
+            <span>WhatsApp Channel: <strong>{waStatus?.configured ? 'Live' : 'Demo Mode'}</strong></span>
           </button>
 
           <button
@@ -255,29 +233,23 @@ export function WhatsAppChatPanel({ lead, onRequestAgencyChange }: WhatsAppChatP
             disabled={isTyping}
           >
             <Sparkles size={14} />
-            <span>{isTyping ? 'AI Drafting...' : 'Generate AI Reply'}</span>
+            <span>{isTyping ? 'Drafting Reply...' : 'Draft AI Reply'}</span>
           </button>
-
-          <div className="wa-icon-actions">
-            <button type="button" className="wa-icon-btn" title="Start Private VIP Audio Call">
-              <Phone size={16} />
-            </button>
-            <button type="button" className="wa-icon-btn" title="Schedule Chauffeur Video Briefing">
-              <Video size={16} />
-            </button>
-            <button type="button" className="wa-icon-btn" title="Search Chat History">
-              <Search size={16} />
-            </button>
-          </div>
         </div>
       </div>
+
+      {chatError && (
+        <div style={{ padding: '8px 14px', background: '#fef2f2', color: '#b91c1c', fontSize: '12px', borderBottom: '1px solid #fecaca' }}>
+          {chatError}
+        </div>
+      )}
 
       {/* 2. Authentic WhatsApp Wallpaper Body */}
       <div className="wa-chat-viewport">
         {/* Security Notice Pill */}
         <div className="wa-security-pill">
           <Shield size={12} />
-          <span>Messages are end-to-end encrypted via Meta WhatsApp Cloud API. Buildicy AI Concierge active.</span>
+          <span>Managed by Buildicy AI Concierge. All replies are logged to your lead timeline.</span>
         </div>
 
         {/* Date Separator */}
@@ -471,22 +443,23 @@ export function WhatsAppChatPanel({ lead, onRequestAgencyChange }: WhatsAppChatP
             className="wa-send-btn active"
             onClick={() => handleSendMessage()}
             title="Send WhatsApp Message"
+            disabled={!inputText.trim()}
           >
             <Send size={16} />
           </button>
         ) : (
           <button
             type="button"
-            className="wa-send-btn mic"
-            title="Hold for WhatsApp Voice Note"
-            onClick={() => handleSendMessage('Voice note received: Lead confirms interest in Biscayne Bay Villa showing.')}
+            className="wa-send-btn active"
+            title="Send WhatsApp Message"
+            disabled
           >
-            <Mic size={18} />
+            <Send size={16} />
           </button>
         )}
       </div>
 
-      {/* 5. Meta WhatsApp Cloud API Connection Modal */}
+      {/* 5. WhatsApp Channel Status Modal (Business-Focused) */}
       {showMetaModal && (
         <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) setShowMetaModal(false) }}>
           <section className="modal wa-meta-modal" role="dialog" aria-modal="true">
@@ -496,8 +469,10 @@ export function WhatsAppChatPanel({ lead, onRequestAgencyChange }: WhatsAppChatP
                   <CheckCircle2 size={20} />
                 </span>
                 <div>
-                  <h2 style={{ margin: 0, fontSize: '18px' }}>Meta WhatsApp Business Cloud API</h2>
-                  <small style={{ color: '#16a34a', fontWeight: 700 }}>VERIFIED CONNECTION • LIVE WEBHOOK ACTIVE</small>
+                  <h2 style={{ margin: 0, fontSize: '18px' }}>WhatsApp Business Channel</h2>
+                  <small style={{ color: waStatus?.configured ? '#16a34a' : '#d97706', fontWeight: 700 }}>
+                    {waStatus?.configured ? 'LIVE CHANNEL ACTIVE' : 'DEMO SIMULATION MODE'}
+                  </small>
                 </div>
               </div>
               <button className="icon-btn" onClick={() => setShowMetaModal(false)}>
@@ -506,39 +481,21 @@ export function WhatsAppChatPanel({ lead, onRequestAgencyChange }: WhatsAppChatP
             </div>
 
             <p style={{ fontSize: '13px', color: '#475569', lineHeight: 1.5, margin: '14px 0 18px' }}>
-              Your workspace is connected to the official Meta WhatsApp Business Cloud API. Inbound prospect messages from Instagram ads, Meta lead forms, and direct WhatsApp chats sync in real time.
+              {waStatus?.configured
+                ? 'Your workspace is connected to WhatsApp Business. Inbound prospect messages sync here automatically and are handled by your Buildicy AI Concierge.'
+                : 'You are viewing the WhatsApp conversation interface in Demo Mode. Buildicy manages your live WhatsApp Business connection once activated for your account.'}
             </p>
 
-            {/* Connection Specs */}
             <div className="wa-specs-grid">
               <div className="wa-spec-cell">
-                <small>WhatsApp Business Line</small>
-                <strong>+1 (305) 555-0199</strong>
+                <small>Business Account</small>
+                <strong>{waStatus?.business_name ?? 'Client Workspace'}</strong>
               </div>
               <div className="wa-spec-cell">
-                <small>WABA Phone Number ID</small>
-                <code>waba_phone_3055550199</code>
-              </div>
-              <div className="wa-spec-cell">
-                <small>Speed-To-Lead SLA</small>
-                <strong style={{ color: '#16a34a' }}>&lt; 15 Seconds Response</strong>
-              </div>
-              <div className="wa-spec-cell">
-                <small>Meta Webhook Status</small>
-                <strong style={{ color: '#2563eb' }}>HTTPS Live (200 OK)</strong>
-              </div>
-            </div>
-
-            <div style={{ marginTop: '16px', background: '#f8fafc', padding: '14px', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-                <strong style={{ fontSize: '12px', color: '#0f172a' }}>Live Webhook Callback URL:</strong>
-                <span style={{ fontSize: '10px', color: '#64748b' }}>Endpoint</span>
-              </div>
-              <code style={{ fontSize: '11px', color: '#2563eb', wordBreak: 'break-all' }}>
-                http://localhost:5173/api/v1/webhooks/whatsapp
-              </code>
-              <div style={{ marginTop: '8px', fontSize: '11px', color: '#64748b' }}>
-                Verify Token: <code style={{ color: '#0f172a' }}>buildicy_meta_verify_2026</code>
+                <small>Channel Status</small>
+                <strong style={{ color: waStatus?.configured ? '#16a34a' : '#d97706' }}>
+                  {waStatus?.configured ? 'Connected & Active' : 'Demo Simulation'}
+                </strong>
               </div>
             </div>
 

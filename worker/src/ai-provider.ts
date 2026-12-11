@@ -13,11 +13,14 @@ export class OpenAICompatibleProvider implements AIProvider {
     const endpoint = `${this.env.AI_API_URL.replace(/\/$/, '')}/chat/completions`
     const schema = request.outputSchema.toJSONSchema()
     const start = Date.now()
+    const deadline = start + request.timeoutMs
     let lastError: unknown
     for (let attempt = 0; attempt <= request.maxRetries; attempt += 1) {
+      const remainingMs = deadline - Date.now()
+      if (remainingMs <= 0) break
       try {
         const response = await fetch(endpoint, {
-          method: 'POST', signal: AbortSignal.timeout(request.timeoutMs),
+          method: 'POST', signal: AbortSignal.timeout(remainingMs),
           headers: { Authorization: `Bearer ${this.env.AI_API_KEY}`, 'Content-Type': 'application/json' },
           body: JSON.stringify({ model: request.model, temperature: 0.2, messages: [
             { role: 'system', content: request.systemPrompt },
@@ -32,8 +35,10 @@ export class OpenAICompatibleProvider implements AIProvider {
         const payload = await response.json() as ChatResponse
         const content = payload.choices?.[0]?.message?.content
         if (!content) throw new Error('AI provider returned no structured result.')
+        let parsed: unknown
+        try { parsed = JSON.parse(content) } catch { throw new Error('AI provider returned non-JSON content.') }
         return {
-          output: request.outputSchema.parse(JSON.parse(content)), provider: this.code, model: request.model,
+          output: request.outputSchema.parse(parsed), provider: this.code, model: request.model,
           inputTokens: payload.usage?.prompt_tokens, outputTokens: payload.usage?.completion_tokens, latencyMs: Date.now() - start,
         }
       } catch (error) {

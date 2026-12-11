@@ -1,36 +1,40 @@
 import { useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  LayoutDashboard, Workflow, Users, Filter, Command,
-  Bell, Search, ArrowRight, ExternalLink, Sparkles,
-  X, CheckCircle2, SlidersHorizontal,
-  FileText, MessageSquare, Calendar, Clock,
-  RefreshCw, Database
+  LayoutDashboard, Users, MessageSquare, Calendar, RefreshCw,
+  GitBranch, TrendingUp, Building2, Edit3, Bell, Settings,
+  Command, Search, CheckCircle2, Lock, Sparkles, ArrowRight,
+  PhoneMissed, ExternalLink, X, Check, Plug, Layers, Activity, Plus
 } from 'lucide-react'
-import { RevenueTrendChart, AcquisitionSourcesDonut, MiniBars } from '../components/Charts'
+import {
+  RevenueTrendChart,
+  RetentionSegmentedBars,
+  LeadsBreakdownCard,
+  AcquisitionSourcesDonut,
+} from '../components/Charts'
 import { ClientWorkflowJourney } from './ClientWorkflowJourney'
 import { WhatsAppChatPanel } from './WhatsAppChatPanel'
+import { BusinessDnaPanel } from '../components/BusinessDnaPanel'
+import { IntegrationHub } from '../admin/IntegrationHub'
+import { api } from '../App'
 
-export type CanonicalLeadStage =
-  | 'NEW'
-  | 'CONTACTED'
-  | 'QUALIFYING'
-  | 'QUALIFIED'
-  | 'DISQUALIFIED'
-  | 'NURTURE'
-  | 'APPOINTMENT_BOOKED'
-  | 'REMINDED'
-  | 'VISITED'
-  | 'NO_SHOW'
-  | 'RECOVERY_FOLLOW_UP'
-  | 'RESCHEDULED'
-  | 'WON'
-  | 'LOST'
-  | 'ARCHIVED'
+type ClientTab =
+  | 'overview'
+  | 'business_profile'
+  | 'integrations'
+  | 'funnels'
+  | 'campaigns'
+  | 'leads'
+  | 'conversations'
+  | 'appointments'
+  | 'recovery'
+  | 'journey'
+  | 'performance'
+  | 'request_changes'
+  | 'notifications'
+  | 'team_settings'
 
-export type RecoveryPriorityTier = 'Hot Recovery' | 'Warm Recovery' | 'Nurture' | 'Leaked' | 'Disqualified'
-export type LeakageStatus = 'Recovered' | 'At Risk' | 'Leaked' | 'No-Show' | 'Disqualified' | 'Nurture' | 'Won' | 'Lost'
-
-export type ClientLead = {
+type ClientLead = {
   id: string
   name: string
   email: string
@@ -38,1404 +42,1453 @@ export type ClientLead = {
   company: string
   service: string
   budget: string
-  budget_numeric?: number
-  location?: string
-  property_type?: string
-  timeline?: string
-  status: 'new' | 'qualified' | 'unqualified' | 'contacted' | 'booked'
-  stage: CanonicalLeadStage
-  recovery_score: number
-  recovery_priority: RecoveryPriorityTier
-  recovery_breakdown: Record<string, number>
-  leakage_status: LeakageStatus
-  source: string
-  created_at: string
-  verifiedBuyer: boolean
-  assigned_agent_name?: string
-  crm_sync_status?: 'synced' | 'pending' | 'failed'
-  duplicate_count?: number
-  activity_logs?: Array<{ id: string; action: string; details: string; created_at: string; actor: string }>
-}
-
-type FunnelItem = {
-  id: string
-  name: string
-  slug: string
-  status: string
-  views: number
-  submissions: number
-  conversionRate: number
-}
-
-type AppointmentViewItem = {
-  id: string
-  lead_id: string
-  lead_name: string
-  agent_name: string
-  property_title: string
-  scheduled_at: string
-  status: 'CONFIRMED' | 'NO_SHOW' | 'COMPLETED' | 'RESCHEDULED'
   location: string
+  timeline: string
+  financing_status: string
+  status: string
+  stage: string
+  recovery_score: number
+  recovery_priority: string
+  leakage_status: string
+  source: string
+  assigned_agent_name: string
+  created_at: string
   notes?: string
 }
 
-const initialLeads: ClientLead[] = [
-  {
-    id: 'lead-re-1',
-    name: 'Marcus Vance',
-    email: 'marcus.vance@vancerealty.com',
-    phone: '+1 (305) 555-0144',
-    company: 'Vance Luxury Estates',
-    service: 'Looking to buy a 4-bedroom beachfront villa in Miami. Budget approved up to $3.5M. Ready to close within 30 days.',
-    budget: '$3,500,000 (Liquid Cash)',
-    budget_numeric: 3500000,
-    location: 'Biscayne Island, Miami',
-    property_type: 'villa',
-    timeline: 'Within 30 days',
-    status: 'booked',
-    stage: 'APPOINTMENT_BOOKED',
-    recovery_score: 95,
-    recovery_priority: 'Hot Recovery',
-    recovery_breakdown: { intent: 25, budgetFit: 25, timeline: 20, engagement: 15, sourceQuality: 10, followUpGap: 5 },
-    leakage_status: 'Recovered',
-    source: 'Meta Ads (Instagram)',
-    created_at: '2 hours ago',
-    verifiedBuyer: true,
-    assigned_agent_name: 'Christian Sterling',
-    crm_sync_status: 'synced',
-    duplicate_count: 0,
-    activity_logs: [
-      { id: 'act-1', action: 'APPOINTMENT_BOOKED', details: 'VIP Site Visit scheduled for Thursday at 11:00 AM with Christian Sterling.', created_at: '2026-11-21T18:00:00Z', actor: 'Buildicy AI Concierge' },
-      { id: 'act-2', action: 'CRM_SYNCED', details: 'Synced lead record to Google Sheets and HubSpot Real Estate Pipeline.', created_at: '2026-11-21T18:05:00Z', actor: 'CRM Sync Adapter' },
-      { id: 'act-3', action: 'LEAD_QUALIFIED', details: 'AI verified $3.5M purchasing budget and 30-day timeline. Score: 95/100.', created_at: '2026-11-21T17:40:00Z', actor: 'AI Qualification Engine' }
-    ]
-  },
-  {
-    id: 'lead-re-2',
-    name: 'Sophia Martinez',
-    email: 'smartinez@skylineholdings.io',
-    phone: '+1 (305) 555-0166',
-    company: 'Skyline Commercial Holdings',
-    service: 'Seeking a 12-unit multi-family apartment complex for 1031 tax exchange. Capital ready: $4.2M.',
-    budget: '$4,200,000 (1031 Exchange)',
-    budget_numeric: 4200000,
-    location: 'Brickell Financial District, Miami',
-    property_type: 'commercial',
-    timeline: '28-day 1031 deadline',
-    status: 'booked',
-    stage: 'APPOINTMENT_BOOKED',
-    recovery_score: 96,
-    recovery_priority: 'Hot Recovery',
-    recovery_breakdown: { intent: 25, budgetFit: 25, timeline: 20, engagement: 15, sourceQuality: 10, followUpGap: 5 },
-    leakage_status: 'Recovered',
-    source: 'Portal Inquiries',
-    created_at: '5 hours ago',
-    verifiedBuyer: true,
-    assigned_agent_name: 'Elena Vance',
-    crm_sync_status: 'synced',
-    duplicate_count: 0,
-    activity_logs: [
-      { id: 'act-4', action: 'APPOINTMENT_BOOKED', details: 'Reserved 15-minute briefing with Commercial Director Elena Vance.', created_at: '2026-11-21T15:00:00Z', actor: 'Buildicy AI Concierge' },
-      { id: 'act-5', action: 'PORTFOLIO_SENT', details: 'Confidential Offering Memorandum dispatched to smartinez@skylineholdings.io.', created_at: '2026-11-21T14:45:00Z', actor: 'AI Document Delivery' }
-    ]
-  },
-  {
-    id: 'lead-re-3',
-    name: 'David Sterling',
-    email: 'd.sterling@sterlinginvestments.net',
-    phone: '+1 (305) 555-0177',
-    company: 'Sterling Capital',
-    service: 'Interested in downtown penthouse listings under $2M. Pre-approved mortgage letter in hand.',
-    budget: '$1,800,000 (JPMorgan Chase)',
-    budget_numeric: 1800000,
-    location: 'Downtown Miami',
-    property_type: 'penthouse',
-    timeline: '45 days',
-    status: 'contacted',
-    stage: 'NO_SHOW',
-    recovery_score: 78,
-    recovery_priority: 'Hot Recovery',
-    recovery_breakdown: { intent: 25, budgetFit: 20, timeline: 15, engagement: 10, sourceQuality: 8, followUpGap: 0 },
-    leakage_status: 'No-Show',
-    source: 'Website Form',
-    created_at: '18 hours ago',
-    verifiedBuyer: true,
-    assigned_agent_name: 'Julian Ross',
-    crm_sync_status: 'synced',
-    duplicate_count: 0,
-    activity_logs: [
-      { id: 'act-6', action: 'NO_SHOW_DETECTED', details: 'Buyer did not arrive for Friday 6:30 PM showing. Triggered No-Show Recovery Engine.', created_at: '2026-11-21T18:35:00Z', actor: 'No-Show Monitor' },
-      { id: 'act-7', action: 'RECOVERY_MESSAGE_SENT', details: 'Sent warm WhatsApp reschedule invite: "Hi David, we missed you today at Penthouse #48. Would tomorrow work to reschedule?"', created_at: '2026-11-21T18:40:00Z', actor: 'AI Recovery Agent' }
-    ]
-  },
-  {
-    id: 'lead-re-4',
-    name: 'Elena Rostova',
-    email: 'elena.rostova@gmail.com',
-    phone: '+1 (305) 555-0188',
-    company: 'First Time Homebuyer',
-    service: 'Looking for 1-bed condo rentals under $1,200/mo. Student visa.',
-    budget: '$1,200/mo (Rental)',
-    budget_numeric: 1200,
-    location: 'Downtown Miami',
-    property_type: 'apartment',
-    timeline: 'Immediate',
-    status: 'unqualified',
-    stage: 'DISQUALIFIED',
-    recovery_score: 22,
-    recovery_priority: 'Disqualified',
-    recovery_breakdown: { intent: 10, budgetFit: 2, timeline: 5, engagement: 4, sourceQuality: 1, followUpGap: 0 },
-    leakage_status: 'Disqualified',
-    source: 'Google Ads',
-    created_at: '1 day ago',
-    verifiedBuyer: false,
-    crm_sync_status: 'synced',
-    duplicate_count: 0,
-    activity_logs: [
-      { id: 'act-8', action: 'DISQUALIFIED', details: 'Inquiry seeks rental under $1,200/mo. Politely redirected without wasting broker time.', created_at: '2026-11-20T12:00:00Z', actor: 'Buildicy AI Receptionist' }
-    ]
-  },
-  {
-    id: 'lead-re-5',
-    name: 'Jonathan Hayes',
-    email: 'jhayes@apexproperties.org',
-    phone: '+1 (305) 555-0199',
-    company: 'Apex Realty Partners',
-    service: 'Commercial office floor space acquisition (10,000 sq ft). Budget: $50k/mo lease.',
-    budget: '$50,000/mo (Lease)',
-    budget_numeric: 50000,
-    location: 'South Beach, Miami',
-    property_type: 'commercial',
-    timeline: 'Q3 occupancy',
-    status: 'new',
-    stage: 'QUALIFYING',
-    recovery_score: 68,
-    recovery_priority: 'Warm Recovery',
-    recovery_breakdown: { intent: 20, budgetFit: 20, timeline: 10, engagement: 8, sourceQuality: 8, followUpGap: 2 },
-    leakage_status: 'At Risk',
-    source: 'Portal Inquiries',
-    created_at: '2 days ago',
-    verifiedBuyer: false,
-    assigned_agent_name: 'Elena Vance',
-    crm_sync_status: 'pending',
-    duplicate_count: 0,
-    activity_logs: [
-      { id: 'act-9', action: 'QUALIFYING', details: 'Commercial space inquiry received. Awaiting client lease commencement date.', created_at: '2026-11-19T10:00:00Z', actor: 'Buildicy AI Concierge' }
-    ]
-  },
-  {
-    id: 'lead-re-6',
-    name: 'Priya Sharma',
-    email: 'psharma@apextech.com',
-    phone: '+1 (305) 555-0122',
-    company: 'Apex Technologies',
-    service: 'Inbound missed call after-hours. AI Receptionist sent instant WhatsApp greeting in 12s.',
-    budget: '$2,400,000 (Pre-Approved)',
-    budget_numeric: 2400000,
-    location: 'Palm Beach Waterfront',
-    property_type: 'villa',
-    timeline: '60 days',
-    status: 'contacted',
-    stage: 'CONTACTED',
-    recovery_score: 84,
-    recovery_priority: 'Hot Recovery',
-    recovery_breakdown: { intent: 25, budgetFit: 20, timeline: 15, engagement: 12, sourceQuality: 8, followUpGap: 4 },
-    leakage_status: 'Recovered',
-    source: 'Missed Calls (Telephony)',
-    created_at: '3 hours ago',
-    verifiedBuyer: true,
-    assigned_agent_name: 'Christian Sterling',
-    crm_sync_status: 'synced',
-    duplicate_count: 0,
-    activity_logs: [
-      { id: 'act-10', action: 'MISSED_CALL_RECOVERED', details: 'Missed call from +1 (305) 555-0122 converted to active WhatsApp conversation in 12 seconds.', created_at: '2026-11-21T16:00:00Z', actor: 'Telephony Recovery Layer' },
-      { id: 'act-11', action: 'CALLBACK_TASK_CREATED', details: 'Priority callback task assigned to Christian Sterling.', created_at: '2026-11-21T16:01:00Z', actor: 'Routing Engine' }
-    ]
-  }
-]
-
-const initialAppointments: AppointmentViewItem[] = [
-  {
-    id: 'apt-1',
-    lead_id: 'lead-re-1',
-    lead_name: 'Marcus Vance',
-    agent_name: 'Christian Sterling',
-    property_title: 'Biscayne Waterfront Villa ($3.5M)',
-    scheduled_at: 'Thursday, Nov 27 · 11:00 AM',
-    status: 'CONFIRMED',
-    location: '4400 Biscayne Island Way, Miami, FL',
-    notes: 'VIP Security Gate Pass generated. Chauffeur clearance provided.'
-  },
-  {
-    id: 'apt-2',
-    lead_id: 'lead-re-2',
-    lead_name: 'Sophia Martinez',
-    agent_name: 'Elena Vance',
-    property_title: 'Brickell Multi-Family Complex (12 Units)',
-    scheduled_at: 'Wednesday, Nov 26 · 2:00 PM',
-    status: 'CONFIRMED',
-    location: 'Prestige Realty HQ - Suite 2400, Brickell, Miami',
-    notes: '1031 Exchange Escrow & rent roll review.'
-  },
-  {
-    id: 'apt-3',
-    lead_id: 'lead-re-3',
-    lead_name: 'David Sterling',
-    agent_name: 'Julian Ross',
-    property_title: 'Downtown Sky Penthouse #48 ($1.8M)',
-    scheduled_at: 'Yesterday · 6:30 PM (Twilight Tour)',
-    status: 'NO_SHOW',
-    location: '900 Biscayne Blvd, Penthouse 48, Miami, FL',
-    notes: 'Client missed showing. Automated WhatsApp recovery sequence dispatched.'
-  }
-]
+// Leads are loaded from the API — no hardcoded frontend arrays
 
 export function ClientPortal({
-  onSignOut
+  onSignOut,
+  onViewWebsite,
 }: {
   onSignOut: () => void
+  onViewWebsite?: () => void
 }) {
-  const [activeTab, setActiveTab] = useState<'overview' | 'leads' | 'appointments' | 'workflow' | 'funnels'>('overview')
-  const [leadsList, setLeadsList] = useState<ClientLead[]>(initialLeads)
-  const [appointmentsList, setAppointmentsList] = useState<AppointmentViewItem[]>(initialAppointments)
+  const qc = useQueryClient()
+  const [activeTab, setActiveTab] = useState<ClientTab>('overview')
   const [searchQuery, setSearchQuery] = useState('')
-  const [leadFilter, setLeadFilter] = useState<'all' | 'hot' | 'booked' | 'noshow' | 'atrisk' | 'disqualified'>('all')
-  const [selectedLeadId, setSelectedLeadId] = useState<string>('lead-re-1')
-  const [showOverrideModal, setShowOverrideModal] = useState(false)
-  const [overrideStatus, setOverrideStatus] = useState<'qualified' | 'disqualified' | 'nurture'>('qualified')
-  const [overrideReason, setOverrideReason] = useState('')
-  const [actionSuccessNotice, setActionSuccessNotice] = useState('')
-  const [showRequestModal, setShowRequestModal] = useState(false)
-  const [requestCategory, setRequestCategory] = useState<'landing_page' | 'ai_channels' | 'funnel_questions'>('landing_page')
-  const [requestPriority, setRequestPriority] = useState<'normal' | 'urgent'>('normal')
-  const [requestTitle, setRequestTitle] = useState('')
-  const [requestDesc, setRequestDesc] = useState('')
-  const [requestSuccess, setRequestSuccess] = useState('')
+  const [selectedLeadId, setSelectedLeadId] = useState<string>('')
+  const [aptFilter, setAptFilter] = useState<'all' | 'upcoming' | 'completed' | 'missed' | 'rescheduled' | 'cancelled'>('all')
+  const [notice, setNotice] = useState('')
 
-  const funnels: FunnelItem[] = [
-    {
-      id: 'f-1',
-      name: 'Miami Luxury Waterfront Villa Funnel',
-      slug: 'luxury-villa-inquiry',
-      status: 'published',
-      views: 240,
-      submissions: 18,
-      conversionRate: 7.5
-    },
-    {
-      id: 'f-2',
-      name: 'Downtown Penthouse VIP Tour Funnel',
-      slug: 'downtown-penthouse-tour',
-      status: 'published',
-      views: 185,
-      submissions: 14,
-      conversionRate: 7.6
-    }
-  ]
+  // Change Request State
+  const [crCategory, setCrCategory] = useState<'landing_page' | 'funnel_questions' | 'ai_channels' | 'qualification_criteria'>('landing_page')
+  const [crTitle, setCrTitle] = useState('')
+  const [crDesc, setCrDesc] = useState('')
+  const [crPriority, setCrPriority] = useState<'medium' | 'high' | 'urgent'>('high')
 
-  const selectedLead = leadsList.find(l => l.id === selectedLeadId) ?? leadsList[0]
-
-  const filteredLeads = leadsList.filter(l => {
-    let matchesFilter = true
-    if (leadFilter === 'hot') matchesFilter = l.recovery_priority === 'Hot Recovery'
-    else if (leadFilter === 'booked') matchesFilter = l.stage === 'APPOINTMENT_BOOKED'
-    else if (leadFilter === 'noshow') matchesFilter = l.stage === 'NO_SHOW' || l.stage === 'RECOVERY_FOLLOW_UP'
-    else if (leadFilter === 'atrisk') matchesFilter = l.leakage_status === 'At Risk'
-    else if (leadFilter === 'disqualified') matchesFilter = l.stage === 'DISQUALIFIED'
-
-    const matchesSearch =
-      l.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      l.company.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      l.service.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      l.phone.includes(searchQuery)
-    return matchesFilter && matchesSearch
+  const entitlements = useQuery({
+    queryKey: ['workspace-entitlements'],
+    queryFn: () =>
+      api<{ code: 'starter' | 'growth' | 'scale'; name: string; tagline: string; features: Record<string, boolean> }>('/workspace/entitlements'),
   })
 
-  // Trigger CRM Sync
-  const handleCrmSync = async (leadId: string) => {
-    try {
-      await fetch(`/api/v1/crm/sync/${leadId}`, { method: 'POST' })
-      setLeadsList(prev => prev.map(l => l.id === leadId ? { ...l, crm_sync_status: 'synced' } : l))
-      setActionSuccessNotice(`Lead synced successfully to connected CRMs (Google Sheets & HubSpot)!`)
-      setTimeout(() => setActionSuccessNotice(''), 4000)
-    } catch {
-      setActionSuccessNotice(`Lead marked as synced in local memory!`)
-      setTimeout(() => setActionSuccessNotice(''), 3000)
+  const leadsQuery = useQuery({
+    queryKey: ['client-leads'],
+    queryFn: () => api<ClientLead[]>('/leads?limit=50'),
+  })
+
+  const appointmentsQuery = useQuery({
+    queryKey: ['client-appointments'],
+    queryFn: () =>
+      api<Array<{ id: string; lead_id: string; lead_name: string; agent_name: string; property_title: string; scheduled_at: string; status: string; meeting_type: string }>>('/appointments'),
+  })
+
+  const overviewQuery = useQuery({
+    queryKey: ['client-analytics-overview'],
+    queryFn: () =>
+      api<{ totalLeads: number; qualifiedLeads: number; unqualifiedLeads: number; confirmedBookings: number; totalPipelineValue?: number; showUpRatePct?: number }>('/analytics/overview'),
+  })
+
+  const roiQuery = useQuery({
+    queryKey: ['client-recovery-roi'],
+    queryFn: () =>
+      api<{ recovered_pipeline_formatted: string; leads_recovered_from_leakage: number; no_shows_salvaged: number }>('/analytics/recovery-roi'),
+  })
+
+  const funnelsAnalyticsQuery = useQuery({
+    queryKey: ['client-funnels-analytics'],
+    queryFn: () =>
+      api<Array<{ id: string; name: string; slug: string; status: string; views: number; submissions: number; conversionRate: number }>>('/analytics/funnels'),
+  })
+
+  const dnaSummaryQuery = useQuery({
+    queryKey: ['business-dna', 'client-shell'],
+    queryFn: () => api<{ dna?: { business_profile?: { business_name?: string } } }>('/business-dna'),
+  })
+
+  const notifications = useQuery({
+    queryKey: ['client-notifications'],
+    queryFn: () => api<Array<{ id: string; type: string; title: string; body: string; read: boolean; created_at: string }>>('/notifications'),
+  })
+
+  const changeRequests = useQuery({
+    queryKey: ['client-change-requests'],
+    queryFn: () => api<Array<{ id: string; category: string; title: string; description: string; status: string; priority: string; created_at: string }>>('/change-requests'),
+  })
+
+  const insightsQuery = useQuery({
+    queryKey: ['scale-growth-insights'],
+    queryFn: () => api<{ conversation_insights: Array<{ topic: string; frequency_pct: number; impact: string; recommendation: string }>; conversion_optimisations: Array<{ area: string; lift_estimate: string; status: string; summary: string }> }>('/growth/insights'),
+    enabled: entitlements.data?.features?.ai_conversation_insights === true,
+  })
+
+  const teamQuery = useQuery({
+    queryKey: ['client-team'],
+    queryFn: () => api<Array<{ id: string; name: string; email: string; role: string; status: string }>>('/team'),
+  })
+
+  const billingQuery = useQuery({
+    queryKey: ['client-billing'],
+    queryFn: () => api<{ usage?: { leads_this_month?: number } }>('/billing/usage'),
+  })
+
+  const campaignsQuery = useQuery({
+    queryKey: ['client-campaigns'],
+    queryFn: () => api<Array<{ id: string; name: string; objective: string; direction: 'inbound' | 'outbound'; channel: string; client_approved: boolean; status: string }>>('/campaigns'),
+  })
+
+  const tasksQuery = useQuery({
+    queryKey: ['client-tasks'],
+    queryFn: () => api<Array<{ id: string; lead_id: string; task_type: string; title: string; description: string; priority: string; status: string; outcome?: string }>>('/tasks'),
+  })
+
+  const convIntelQuery = useQuery({
+    queryKey: ['client-conversion-intelligence'],
+    queryFn: () => api<{ funnel_counts: { enquiries_received: number; qualified: number; booked: number; attended: number; no_shows: number }; findings: Array<{ problem: string; evidence: string; likely_cause: string; impact: string; recommendation: string }> }>('/analytics/conversion-intelligence'),
+  })
+
+  const visitorSessionsQuery = useQuery({
+    queryKey: ['client-visitor-sessions'],
+    queryFn: () => api<Array<{ id: string; session_key: string; utm_source?: string; landing_url?: string; linked_lead_id?: string | null; events: Array<{ event_type: string }> }>>('/visitor-sessions'),
+  })
+
+  const [newCampName, setNewCampName] = useState('')
+  const [newCampDir, setNewCampDir] = useState<'inbound' | 'outbound'>('outbound')
+  const [newCampObj, setNewCampObj] = useState('')
+  const [showCreateFunnel, setShowCreateFunnel] = useState(false)
+  const [newFunnelName, setNewFunnelName] = useState('')
+  const [newFunnelSlug, setNewFunnelSlug] = useState('')
+  const [newFunnelHeadline, setNewFunnelHeadline] = useState('')
+  const [showBookModal, setShowBookModal] = useState(false)
+  const [bookLeadId, setBookLeadId] = useState('')
+  const [bookStart, setBookStart] = useState('')
+  const [bookLocation, setBookLocation] = useState('Consultation Call / Office')
+  const [leadScoreExplain, setLeadScoreExplain] = useState<Record<string, { score: number; category: string; positive_signals: string[]; risk_signals: string[]; missing_information: string[]; recommended_next_action: string }>>({})
+
+  const funnelsListQuery = useQuery({
+    queryKey: ['client-funnels-list'],
+    queryFn: () => api<Array<{ id: string; name: string; slug: string; status: string; headline: string; description: string }>>('/funnels'),
+  })
+
+  const pkgCode = entitlements.data?.code ?? 'scale'
+  const features = entitlements.data?.features ?? {}
+  const canWhatsApp = features.whatsapp_ai_conversations ?? true
+  const canReactivate = features.ai_lead_reactivation ?? true
+  const canInsights = features.ai_conversation_insights ?? true
+  const unreadNotifs = (notifications.data ?? []).filter(n => !n.read).length
+
+  const liveLeads = leadsQuery.data ?? []
+  const selectedLead = liveLeads.find(l => l.id === selectedLeadId) ?? liveLeads[0]
+  const filteredLeads = liveLeads.filter(
+    l =>
+      l.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (l.company ?? '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (l.service ?? '').toLowerCase().includes(searchQuery.toLowerCase())
+  )
+
+  const appointments = (appointmentsQuery.data ?? []).map(a => {
+    const rawStatus = (a.status || '').toUpperCase()
+    const mappedStatus: 'upcoming' | 'completed' | 'missed' | 'rescheduled' | 'cancelled' =
+      rawStatus === 'COMPLETED' || rawStatus === 'VISITED' ? 'completed'
+        : rawStatus === 'NO_SHOW' ? 'missed'
+        : rawStatus === 'RESCHEDULED' ? 'rescheduled'
+        : rawStatus === 'CANCELLED' ? 'cancelled'
+        : 'upcoming'
+    const dt = new Date(a.scheduled_at)
+    const timeLabel = isNaN(dt.getTime()) ? a.scheduled_at : dt.toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })
+    return {
+      id: a.id,
+      leadName: a.lead_name || 'Prospect',
+      property: a.property_title || 'Consultation',
+      advisor: a.agent_name || 'Assigned Advisor',
+      time: timeLabel,
+      rawStatus,
+      status: mappedStatus,
+      channel: a.meeting_type || 'Consultation',
     }
+  })
+
+  const filteredAppointments = appointments.filter(a => (aptFilter === 'all' ? true : a.status === aptFilter))
+
+  const triggerNoShowRecovery = async (aptId: string, leadName: string) => {
+    try {
+      await api(`/appointments/${aptId}/no-show`, { method: 'POST' })
+      qc.invalidateQueries({ queryKey: ['client-appointments'] })
+      qc.invalidateQueries({ queryKey: ['client-leads'] })
+      qc.invalidateQueries({ queryKey: ['client-analytics-overview'] })
+      setNotice(`No-show recovery triggered for ${leadName}. Follow-up sequence scheduled.`)
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Unable to trigger no-show recovery.')
+    }
+    setTimeout(() => setNotice(''), 4500)
   }
 
-  // Handle Manual Qualification Override
-  const handleSaveOverride = async (e: React.FormEvent) => {
+  const triggerReactivation = async () => {
+    try {
+      const data = await api<{ targeted_count: number; estimated_pipeline: string }>('/growth/reactivation', { method: 'POST' })
+      setNotice(`Lead reactivation queued for ${data.targeted_count} dormant leads (${data.estimated_pipeline} pipeline).`)
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Reactivation requires Scale package.')
+    }
+    setTimeout(() => setNotice(''), 4500)
+  }
+
+  const submitChangeRequest = async (e: React.FormEvent) => {
     e.preventDefault()
     try {
-      await fetch(`/api/v1/leads/${selectedLead.id}/override`, {
+      await api('/change-requests', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          status: overrideStatus,
-          reason: overrideReason,
-          operator: 'Prestige Principal Broker'
-        })
+        body: JSON.stringify({ category: crCategory, title: crTitle, description: crDesc, priority: crPriority }),
       })
-      setLeadsList(prev => prev.map(l => {
-        if (l.id !== selectedLead.id) return l
-        const newStage: CanonicalLeadStage = overrideStatus === 'qualified' ? 'QUALIFIED' : overrideStatus === 'disqualified' ? 'DISQUALIFIED' : 'NURTURE'
-        const newPriority: RecoveryPriorityTier = overrideStatus === 'qualified' ? 'Hot Recovery' : overrideStatus === 'disqualified' ? 'Disqualified' : 'Nurture'
-        return {
-          ...l,
-          stage: newStage,
-          recovery_priority: newPriority,
-          status: overrideStatus === 'qualified' ? 'qualified' : overrideStatus === 'disqualified' ? 'unqualified' : 'contacted'
-        }
-      }))
-      setShowOverrideModal(false)
-      setOverrideReason('')
-      setActionSuccessNotice(`Manual qualification override applied! Lead status updated to ${overrideStatus.toUpperCase()}.`)
-      setTimeout(() => setActionSuccessNotice(''), 4000)
-    } catch {
-      setShowOverrideModal(false)
+      qc.invalidateQueries({ queryKey: ['client-change-requests'] })
+      setCrTitle('')
+      setCrDesc('')
+      setNotice('Change request sent to your Buildicy Growth Engineer.')
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Failed to submit change request.')
     }
+    setTimeout(() => setNotice(''), 4000)
   }
 
-  // Mark Tour as Visited
-  const handleMarkVisited = async (aptId: string) => {
-    try {
-      await fetch(`/api/v1/appointments/${aptId}/visited`, { method: 'POST' })
-    } catch {
-      // offline fallback
-    }
-    setAppointmentsList(prev => prev.map(a => a.id === aptId ? { ...a, status: 'COMPLETED' } : a))
-    setLeadsList(prev => prev.map(l => l.id === selectedLead.id ? { ...l, stage: 'VISITED' } : l))
-    setActionSuccessNotice('Site visit completed! Tour marked as attended by buyer.')
-    setTimeout(() => setActionSuccessNotice(''), 4000)
-  }
-
-  // Trigger No-Show Recovery Sequence
-  const handleTriggerNoShow = async (aptId: string) => {
-    try {
-      await fetch(`/api/v1/appointments/${aptId}/no-show`, { method: 'POST' })
-    } catch {
-      // offline fallback
-    }
-    setAppointmentsList(prev => prev.map(a => a.id === aptId ? { ...a, status: 'NO_SHOW' } : a))
-    setLeadsList(prev => prev.map(l => l.id === selectedLead.id ? { ...l, stage: 'RECOVERY_FOLLOW_UP', leakage_status: 'No-Show' } : l))
-    setActionSuccessNotice('Buyer marked as NO-SHOW. Multi-channel WhatsApp recovery flow dispatched immediately!')
-    setTimeout(() => setActionSuccessNotice(''), 4000)
-  }
-
-  const handleSubmitChangeRequest = async (e: React.FormEvent) => {
-    e.preventDefault()
-    try {
-      await fetch('/api/v1/change-requests', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          category: requestCategory,
-          title: requestTitle,
-          description: `[Priority: ${requestPriority.toUpperCase()}] ${requestDesc}`,
-          priority: requestPriority === 'urgent' ? 'urgent' : 'high'
-        })
-      })
-      setRequestSuccess('Change request submitted! Buildicy Back Office team has received your ticket.')
-      setTimeout(() => {
-        setShowRequestModal(false)
-        setRequestSuccess('')
-        setRequestTitle('')
-        setRequestDesc('')
-      }, 1800)
-    } catch {
-      setRequestSuccess('Request received by agency queue.')
-      setTimeout(() => setShowRequestModal(false), 1500)
-    }
-  }
+  const navItems: Array<{ id: ClientTab; label: string; icon: typeof Command; badge?: string | number }> = [
+    { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+    { id: 'business_profile', label: 'Business DNA', icon: Building2 },
+    { id: 'integrations', label: 'Connections', icon: Plug },
+    { id: 'funnels', label: 'Funnels', icon: Layers, badge: funnelsListQuery.data?.length ?? 0 },
+    { id: 'campaigns', label: 'Campaigns', icon: Activity, badge: campaignsQuery.data?.length ?? 0 },
+    { id: 'leads', label: 'Leads', icon: Users, badge: liveLeads.length },
+    { id: 'conversations', label: 'Conversations', icon: MessageSquare },
+    { id: 'appointments', label: 'Bookings', icon: Calendar, badge: appointments.length },
+    { id: 'recovery', label: 'Follow-ups & Recovery', icon: RefreshCw },
+    { id: 'journey', label: 'AI Journey', icon: GitBranch },
+    { id: 'performance', label: 'Analytics', icon: TrendingUp },
+    { id: 'request_changes', label: 'Request Changes', icon: Edit3 },
+    { id: 'notifications', label: 'Notifications', icon: Bell, badge: unreadNotifs || undefined },
+    { id: 'team_settings', label: 'Team & Settings', icon: Settings },
+  ]
 
   return (
-    <div className="client-app-shell">
-      {/* Client Portal Top Bar */}
-      <header className="portal-top-bar" style={{
-        background: '#ffffff',
-        borderBottom: '1px solid #f1f5f9',
-        padding: '12px 28px',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        boxShadow: '0 1px 3px rgba(0,0,0,0.02)'
-      }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-          <div style={{
-            background: 'linear-gradient(135deg, #2563eb, #1d4ed8)',
-            color: '#fff',
-            borderRadius: '10px',
-            width: '38px',
-            height: '38px',
-            display: 'grid',
-            placeItems: 'center',
-            fontWeight: 800,
-            fontSize: '18px',
-            boxShadow: '0 4px 12px rgba(37, 99, 235, 0.25)'
-          }}>
-            P
-          </div>
+    <div className="swift-shell">
+      {/* Left Sidebar matching Swift CRM Purple/White Theme */}
+      <aside className="swift-sidebar">
+        <div className="swift-brand">
+          <span className="brand-mark"><Command size={17} strokeWidth={2.5} /></span>
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <span style={{ fontSize: '16px', fontWeight: 800, color: '#0f172a', letterSpacing: '-0.01em' }}>
-                Prestige Luxury Realty
-              </span>
-              <span style={{ fontSize: '10px', background: '#dbeafe', color: '#1e40af', padding: '2px 8px', borderRadius: '12px', fontWeight: 700 }}>
-                REVENUE RECOVERY LAYER ACTIVE
-              </span>
-            </div>
-            <div style={{ fontSize: '11px', color: '#64748b' }}>
-              AI Lead Recovery & Booking Platform · Synced above Google Sheets & HubSpot CRM
-            </div>
+            <strong>buildicy</strong>
+            <small>Client Growth Portal</small>
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-          <div style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            background: '#f8fafc',
-            border: '1px solid #e2e8f0',
-            padding: '5px 12px',
-            borderRadius: '20px'
-          }}>
-            <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#10b981' }} />
-            <span style={{ fontSize: '12px', color: '#334155', fontWeight: 600 }}>Speed SLA: &lt; 60s (Live)</span>
+        <div className="swift-ws-pill">
+          <span className="ws-dot">{(dnaSummaryQuery.data?.dna?.business_profile?.business_name ?? 'B').slice(0, 1).toUpperCase()}</span>
+          <div>
+            <strong>{dnaSummaryQuery.data?.dna?.business_profile?.business_name ?? 'Client Workspace'}</strong>
+            <small>{entitlements.data?.name ?? 'Scale'} Package</small>
+          </div>
+        </div>
+
+        <nav className="swift-nav">
+          {navItems.map(item => {
+            const Icon = item.icon
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className={`swift-nav-btn ${activeTab === item.id ? 'active' : ''}`}
+                onClick={() => setActiveTab(item.id)}
+              >
+                <Icon size={16} />
+                <span>{item.label}</span>
+                {item.badge !== undefined && <span className="swift-badge">{item.badge}</span>}
+              </button>
+            )
+          })}
+        </nav>
+
+        <div className="swift-sidebar-footer">
+          <div className="swift-plan-box">
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', marginBottom: '4px' }}>
+              <strong>{entitlements.data?.name ?? 'Scale'} Plan</strong>
+              <span>{billingQuery.data?.usage?.leads_this_month ?? liveLeads.length} leads</span>
+            </div>
+            <div className="plan-meter"><span style={{ width: `${Math.min(100, Math.max(10, liveLeads.length * 10))}%` }} /></div>
+            <small style={{ color: '#64748b', fontSize: '11px' }}>Operated DFY by Buildicy</small>
           </div>
 
-          <div style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            background: '#eff6ff',
-            border: '1px solid #bfdbfe',
-            padding: '5px 12px',
-            borderRadius: '20px'
-          }}>
-            <span style={{ fontSize: '12px', color: '#1e40af', fontWeight: 600 }}>client@prestigerealty.com</span>
-            <span style={{ fontSize: '10px', background: '#bfdbfe', color: '#1d4ed8', padding: '1px 6px', borderRadius: '10px', fontWeight: 700 }}>BROKER</span>
+          <div className="swift-user-pill">
+            <span className="swift-avatar">{(sessionStorage.getItem('buildicy_user_email') ?? 'CL').slice(0, 2).toUpperCase()}</span>
+            <div>
+              <strong>Client Portal</strong>
+              <small>{sessionStorage.getItem('buildicy_user_email') ?? 'client@prestigerealty.com'}</small>
+            </div>
           </div>
-
-          <button
-            type="button"
-            onClick={onSignOut}
-            className="secondary-button"
-            style={{ fontSize: '12px', padding: '6px 14px', borderRadius: '8px' }}
-          >
+          {onViewWebsite && (
+            <button type="button" className="secondary-button full" onClick={onViewWebsite} style={{ fontSize: '12px' }}>
+              Buildicy Website
+            </button>
+          )}
+          <button type="button" className="link-btn" onClick={onSignOut} style={{ fontSize: '12px', color: '#64748b' }}>
             Sign out
           </button>
         </div>
-      </header>
+      </aside>
 
-      {actionSuccessNotice && (
-        <div style={{
-          background: '#dcfce7',
-          color: '#15803d',
-          padding: '10px 24px',
-          fontSize: '13px',
-          fontWeight: 600,
-          borderBottom: '1px solid #bbf7d0',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between'
-        }}>
-          <span><CheckCircle2 size={16} style={{ display: 'inline', verticalAlign: '-3px', marginRight: '6px' }} /> {actionSuccessNotice}</span>
-          <button type="button" onClick={() => setActionSuccessNotice('')} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#15803d' }}><X size={14} /></button>
-        </div>
-      )}
-
-      <div className="client-body-layout">
-        {/* Modern Sidebar */}
-        <aside className="client-sidebar">
-          <div className="client-brand">
-            <span className="brand-mark"><Command size={18} strokeWidth={2.5} /></span>
-            <span>buildicy</span>
+      {/* Main Content */}
+      <main className="swift-main">
+        <header className="swift-topbar">
+          <div>
+            <h1 className="swift-page-title">
+              {navItems.find(n => n.id === activeTab)?.label ?? 'Overview'}
+            </h1>
+            <p className="swift-page-sub">
+              Done-For-You AI Growth System · Simulated & live telemetry clearly labeled
+            </p>
           </div>
-
-          <nav className="client-nav">
-            <button
-              type="button"
-              className={`client-nav-btn ${activeTab === 'overview' ? 'active' : ''}`}
-              onClick={() => setActiveTab('overview')}
-            >
-              <LayoutDashboard size={18} />
-              <span>Revenue Overview</span>
-            </button>
-
-            <button
-              type="button"
-              className={`client-nav-btn ${activeTab === 'leads' ? 'active' : ''}`}
-              onClick={() => setActiveTab('leads')}
-            >
-              <Users size={18} />
-              <span>Leads & WhatsApp</span>
-              <span className="count-badge">{leadsList.length}</span>
-            </button>
-
-            <button
-              type="button"
-              className={`client-nav-btn ${activeTab === 'appointments' ? 'active' : ''}`}
-              onClick={() => setActiveTab('appointments')}
-            >
-              <Calendar size={18} />
-              <span>Site Visits & Tours</span>
-              <span className="active-tag" style={{ background: '#fef3c7', color: '#92400e' }}>{appointmentsList.length}</span>
-            </button>
-
-            <button
-              type="button"
-              className={`client-nav-btn ${activeTab === 'workflow' ? 'active' : ''}`}
-              onClick={() => setActiveTab('workflow')}
-            >
-              <Workflow size={18} />
-              <span>Strategy & Journey</span>
-              <span className="active-tag" style={{ background: '#dcfce7', color: '#15803d' }}>LIVE</span>
-            </button>
-
-            <button
-              type="button"
-              className={`client-nav-btn ${activeTab === 'funnels' ? 'active' : ''}`}
-              onClick={() => setActiveTab('funnels')}
-            >
-              <Filter size={18} />
-              <span>Campaign Funnels</span>
-            </button>
-          </nav>
-
-          <div className="sidebar-bottom-card">
-            <div className="workspace-avatar-box">
-              <span className="ws-avatar">P</span>
-              <div className="ws-info">
-                <strong>Prestige Realty</strong>
-                <small>Full Growth Engine</small>
-              </div>
-            </div>
-            <button
-              type="button"
-              className="change-request-btn"
-              onClick={() => setShowRequestModal(true)}
-            >
-              <Sparkles size={13} /> Request Agency Change
-            </button>
-            <button type="button" className="signout-link" onClick={onSignOut}>
-              Sign out
-            </button>
-          </div>
-        </aside>
-
-        {/* Main Content Area */}
-        <main className="client-main">
-          {/* Topbar */}
-          <header className="client-topbar">
-            <div className="search-pill">
-              <Search size={16} />
+          <div className="swift-topbar-actions">
+            <div className="swift-search-box">
+              <Search size={14} />
               <input
-                type="text"
-                placeholder="Search leads, WhatsApp chats, campaigns..."
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
+                placeholder="Search leads or properties..."
+              />
+            </div>
+            <button type="button" className="icon-bell-btn" onClick={() => setActiveTab('notifications')}>
+              <Bell size={16} />
+              {unreadNotifs > 0 && <span className="bell-dot">{unreadNotifs}</span>}
+            </button>
+            <button type="button" className="site-btn-primary" onClick={() => setActiveTab('request_changes')}>
+              <Edit3 size={14} /> Request Change
+            </button>
+          </div>
+        </header>
+
+        {notice && (
+          <div className="dna-notice" style={{ marginBottom: '16px', display: 'flex', justifyContent: 'space-between' }}>
+            <span><Check size={15} /> {notice}</span>
+            <button type="button" onClick={() => setNotice('')} style={{ background: 'none', border: 0, cursor: 'pointer' }}><X size={14} /></button>
+          </div>
+        )}
+
+        {/* 1. OVERVIEW */}
+        {activeTab === 'overview' && (() => {
+          const totalLeads = overviewQuery.data?.totalLeads ?? liveLeads.length
+          const qualifiedLeads = overviewQuery.data?.qualifiedLeads ?? liveLeads.filter(l => l.status === 'qualified' || l.status === 'booked').length
+          const qualPct = totalLeads > 0 ? Math.round((qualifiedLeads / totalLeads) * 100) : 0
+          const confirmedBookings = overviewQuery.data?.confirmedBookings ?? appointments.filter(a => a.status === 'upcoming' || a.status === 'rescheduled').length
+          const showUpPct = overviewQuery.data?.showUpRatePct ?? 100
+          const pipelineFormatted = roiQuery.data?.recovered_pipeline_formatted ?? '$0'
+          const bookedCount = liveLeads.filter(l => l.status === 'booked').length
+          const qualOnlyCount = liveLeads.filter(l => l.status === 'qualified').length
+          const noShowCount = liveLeads.filter(l => l.stage === 'NO_SHOW' || l.stage === 'RECOVERY_FOLLOW_UP').length
+          const disqCount = liveLeads.filter(l => l.status === 'unqualified').length
+          const denom = Math.max(liveLeads.length, 1)
+          return (
+          <div className="swift-stack">
+            <div className="swift-kpi-grid">
+              <div className="swift-kpi-card">
+                <div className="kpi-head"><span>Enquiries Captured</span><Users size={16} /></div>
+                <strong>{totalLeads}</strong>
+                <span className="kpi-pill green">Live workspace total</span>
+              </div>
+              <div className="swift-kpi-card">
+                <div className="kpi-head"><span>Qualification Rate</span><Sparkles size={16} /></div>
+                <strong>{qualPct}%</strong>
+                <span className="kpi-pill green">{qualifiedLeads} qualified</span>
+              </div>
+              <div className="swift-kpi-card">
+                <div className="kpi-head"><span>Bookings Confirmed</span><Calendar size={16} /></div>
+                <strong>{confirmedBookings}</strong>
+                <span className="kpi-pill purple">{showUpPct}% show-up rate</span>
+              </div>
+              <div className="swift-kpi-card">
+                <div className="kpi-head"><span>Active Pipeline</span><RefreshCw size={16} /></div>
+                <strong>{pipelineFormatted}</strong>
+                <span className="kpi-pill green">Qualified + Recovery</span>
+              </div>
+            </div>
+
+            {/* Middle Grid: Revenue Chart + Leads Management Breakdown */}
+            <div className="swift-overview-mid">
+              <RevenueTrendChart title="Qualified Pipeline Value" total={pipelineFormatted} growth="Based on active leads" />
+              <LeadsBreakdownCard
+                items={[
+                  { label: 'Booked', count: bookedCount, pct: Math.round((bookedCount / denom) * 100), color: '#5b21b6' },
+                  { label: 'Qualified', count: qualOnlyCount, pct: Math.round((qualOnlyCount / denom) * 100), color: '#7c3aed' },
+                  { label: 'Recovering (No-Show)', count: noShowCount, pct: Math.round((noShowCount / denom) * 100), color: '#a78bfa' },
+                  { label: 'Disqualified', count: disqCount, pct: Math.round((disqCount / denom) * 100), color: '#ddd6fe' },
+                ]}
               />
             </div>
 
-            <div className="client-topbar-right">
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', color: '#64748b', marginRight: '8px' }}>
-                <Database size={14} className="text-blue" />
-                <span>Synced: <strong>Google Sheets & HubSpot</strong></span>
-              </div>
-              <button type="button" className="icon-btn-circle" aria-label="Notifications">
-                <Bell size={18} />
-                <span className="badge-dot" />
-              </button>
-              <div className="user-profile-pill">
-                <span className="user-avatar-circle">PL</span>
-                <span className="user-name">Prestige Broker</span>
-              </div>
-            </div>
-          </header>
-
-          <div className="client-page-container">
-            {/* TAB 1: REVENUE OVERVIEW & RECOVERY ROI */}
-            {activeTab === 'overview' && (
-              <div>
-                {/* Section Header */}
-                <div className="section-head-row">
-                  <div>
-                    <h1 style={{ fontSize: '24px', fontWeight: 800, margin: '0 0 4px', color: '#0f172a' }}>
-                      Revenue Recovery Dashboard
-                    </h1>
-                    <p style={{ color: '#64748b', margin: 0 }}>
-                      Real-time recovered pipeline value, speed-to-lead SLA, and closer accountability scorecard.
-                    </p>
-                  </div>
-                  <div style={{ display: 'flex', gap: '8px' }}>
-                    <button
-                      type="button"
-                      className="secondary-button"
-                      onClick={() => handleCrmSync('lead-re-1')}
-                    >
-                      <RefreshCw size={13} /> Sync CRM Now
-                    </button>
-                    <button
-                      type="button"
-                      className="primary-button"
-                      onClick={() => setShowRequestModal(true)}
-                    >
-                      <Sparkles size={14} /> Request Customization
-                    </button>
-                  </div>
-                </div>
-
-                {/* 4 Outcome-Based Recovery KPI Cards */}
-                <div className="modern-kpi-grid" style={{ gridTemplateColumns: 'repeat(4, 1fr)' }}>
-                  <div className="modern-kpi-card">
-                    <div className="kpi-info-col">
-                      <span className="kpi-label">Attributed Recovered Pipeline</span>
-                      <strong className="kpi-val" style={{ color: '#16a34a' }}>$23.5M</strong>
-                      <span className="kpi-change green">↑ 38.4% conversion lift</span>
-                    </div>
-                    <div className="kpi-chart-col">
-                      <MiniBars color="#16a34a" values={[5, 8, 12, 16, 20, 24, 28]} />
-                    </div>
-                  </div>
-
-                  <div className="modern-kpi-card">
-                    <div className="kpi-info-col">
-                      <span className="kpi-label">Speed-to-Lead Response SLA</span>
-                      <strong className="kpi-val">48 sec</strong>
-                      <span className="kpi-change blue">100% under 60-second rule</span>
-                    </div>
-                    <div className="kpi-chart-col">
-                      <MiniBars color="#2563eb" values={[6, 4, 3, 5, 4, 3, 2]} />
-                    </div>
-                  </div>
-
-                  <div className="modern-kpi-card">
-                    <div className="kpi-info-col">
-                      <span className="kpi-label">Qualified Site Visits Booked</span>
-                      <strong className="kpi-val">34 tours</strong>
-                      <span className="kpi-change green">Verified $1M+ criteria</span>
-                    </div>
-                    <div className="kpi-chart-col">
-                      <MiniBars color="#10b981" values={[3, 5, 8, 12, 14, 18, 22]} />
-                    </div>
-                  </div>
-
-                  <div className="modern-kpi-card">
-                    <div className="kpi-info-col">
-                      <span className="kpi-label">No-Show Recovery Rate</span>
-                      <strong className="kpi-val">75.0%</strong>
-                      <span className="kpi-change orange">9 of 12 salvaged</span>
-                    </div>
-                    <div className="kpi-chart-col">
-                      <MiniBars color="#f59e0b" values={[4, 5, 7, 8, 9, 10, 11]} />
-                    </div>
-                  </div>
-                </div>
-
-                {/* Lead Leakage Map: Sources Funnel & Pipeline Recovery */}
-                <div style={{ background: '#ffffff', borderRadius: '16px', border: '1px solid #e2e8f0', padding: '24px', margin: '20px 0', boxShadow: '0 2px 8px rgba(0,0,0,0.03)' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
-                    <div>
-                      <h3 style={{ margin: '0 0 4px', fontSize: '16px', fontWeight: 800, color: '#0f172a' }}>
-                        Lead Leakage Detector & Multi-Source Funnel
-                      </h3>
-                      <p style={{ margin: 0, fontSize: '12px', color: '#64748b' }}>
-                        Enquiries captured across Meta Ads, Portals, WhatsApp Click-to-Chat, and Missed Calls — salvaged from leakage.
-                      </p>
-                    </div>
-                    <span style={{ fontSize: '12px', background: '#ecfdf5', color: '#065f46', padding: '4px 12px', borderRadius: '20px', fontWeight: 700 }}>
-                      ✓ Zero Unhandled Leads
-                    </span>
-                  </div>
-
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '14px' }}>
-                    {[
-                      { source: 'Meta Ads (Instagram)', total: 42, responded60: '98%', leaked: '2', recovered: '$8.4M', badge: 'High Intent' },
-                      { source: 'Portal Inquiries', total: 28, responded60: '93%', leaked: '1', recovered: '$5.2M', badge: '1031 Exchange' },
-                      { source: 'WhatsApp Click-to-Chat', total: 19, responded60: '100%', leaked: '0', recovered: '$6.1M', badge: 'Fastest Closer' },
-                      { source: 'Missed Calls (Telephony)', total: 14, responded60: '93%', leaked: '1', recovered: '$3.8M', badge: 'After-Hours' }
-                    ].map((src, i) => (
-                      <div key={i} style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '16px' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                          <strong style={{ fontSize: '13px', color: '#0f172a' }}>{src.source}</strong>
-                          <span style={{ fontSize: '10px', background: '#e0e7ff', color: '#3730a3', padding: '2px 6px', borderRadius: '8px', fontWeight: 700 }}>
-                            {src.badge}
-                          </span>
-                        </div>
-                        <div style={{ fontSize: '22px', fontWeight: 800, color: '#0f172a', marginBottom: '6px' }}>
-                          {src.recovered}
-                        </div>
-                        <div style={{ fontSize: '11px', color: '#64748b', display: 'flex', flexDirection: 'column', gap: '3px' }}>
-                          <span>Total Inbound: <strong>{src.total} prospects</strong></span>
-                          <span>Speed SLA (&lt;60s): <strong style={{ color: '#16a34a' }}>{src.responded60}</strong></span>
-                          <span>Leaked / Prevented: <strong style={{ color: '#ea580c' }}>{src.leaked} rescued</strong></span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Closer Accountability Scorecard */}
-                <div style={{ background: '#ffffff', borderRadius: '16px', border: '1px solid #e2e8f0', padding: '24px', margin: '20px 0', boxShadow: '0 2px 8px rgba(0,0,0,0.03)' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
-                    <div>
-                      <h3 style={{ margin: '0 0 4px', fontSize: '16px', fontWeight: 800, color: '#0f172a' }}>
-                        Closer Accountability Scorecard
-                      </h3>
-                      <p style={{ margin: 0, fontSize: '12px', color: '#64748b' }}>
-                        Tracking response time, site visits handled, and SLA compliance across your closing team.
-                      </p>
-                    </div>
-                  </div>
-
-                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
-                    <thead>
-                      <tr style={{ borderBottom: '2px solid #f1f5f9', textAlign: 'left', color: '#64748b' }}>
-                        <th style={{ padding: '10px 14px' }}>Closer</th>
-                        <th style={{ padding: '10px 14px' }}>Role / Specialization</th>
-                        <th style={{ padding: '10px 14px' }}>Active Leads</th>
-                        <th style={{ padding: '10px 14px' }}>Avg Response Time</th>
-                        <th style={{ padding: '10px 14px' }}>Site Visits Booked</th>
-                        <th style={{ padding: '10px 14px' }}>SLA Compliance</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {[
-                        { name: 'Christian Sterling', role: 'Senior Closer - Luxury Residential', active: 3, response: '1.8 min', tours: 14, sla: '98.5%' },
-                        { name: 'Elena Vance', role: 'Commercial & 1031 Exchange Lead', active: 2, response: '2.4 min', tours: 9, sla: '96.0%' },
-                        { name: 'Julian Ross', role: 'Residential Specialist', active: 5, response: '4.1 min', tours: 11, sla: '91.2%' }
-                      ].map((closer, idx) => (
-                        <tr key={idx} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                          <td style={{ padding: '12px 14px', fontWeight: 700, color: '#0f172a' }}>{closer.name}</td>
-                          <td style={{ padding: '12px 14px', color: '#64748b' }}>{closer.role}</td>
-                          <td style={{ padding: '12px 14px', fontWeight: 600 }}>{closer.active} assigned</td>
-                          <td style={{ padding: '12px 14px', color: '#16a34a', fontWeight: 600 }}>{closer.response}</td>
-                          <td style={{ padding: '12px 14px', fontWeight: 800, color: '#2563eb' }}>{closer.tours} tours</td>
-                          <td style={{ padding: '12px 14px' }}>
-                            <span style={{ background: '#dcfce7', color: '#15803d', padding: '3px 8px', borderRadius: '12px', fontWeight: 700, fontSize: '11px' }}>
-                              {closer.sla}
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* 2-Column Section: Charts */}
-                <div className="charts-double-grid">
-                  <RevenueTrendChart total="$23.5M" growth="↑ 38.4% recovered pipeline" />
-                  <AcquisitionSourcesDonut />
-                </div>
-              </div>
-            )}
-
-            {/* TAB 2: LEADS & WHATSAPP LIVE CONVERSATION */}
-            {activeTab === 'leads' && (
-              <div className="leads-chat-layout">
-                {/* Left Leads Column */}
-                <div className="leads-list-panel">
-                  <div className="panel-header">
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                      <div>
-                        <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 800 }}>Lead Pipeline</h3>
-                        <p style={{ margin: '2px 0 0', fontSize: '11px', color: '#64748b' }}>Canonical stages & recovery scores.</p>
-                      </div>
-                      <span className="live-inquiries-badge">
-                        <span className="pulse-emerald-dot" /> {filteredLeads.length} Leads
-                      </span>
-                    </div>
-
-                    {/* Search Bar */}
-                    <div className="leads-search-input-box">
-                      <Search size={14} />
-                      <input
-                        type="text"
-                        placeholder="Search buyer name, budget, phone..."
-                        value={searchQuery}
-                        onChange={e => setSearchQuery(e.target.value)}
-                      />
-                      {searchQuery && (
-                        <button type="button" onClick={() => setSearchQuery('')} className="clear-search-btn">
-                          <X size={12} />
-                        </button>
-                      )}
-                    </div>
-
-                    {/* Filter Chips */}
-                    <div className="leads-filter-tabs">
-                      <button
-                        type="button"
-                        className={`filter-chip ${leadFilter === 'all' ? 'active' : ''}`}
-                        onClick={() => setLeadFilter('all')}
-                      >
-                        All ({leadsList.length})
-                      </button>
-                      <button
-                        type="button"
-                        className={`filter-chip ${leadFilter === 'hot' ? 'active' : ''}`}
-                        onClick={() => setLeadFilter('hot')}
-                      >
-                        Hot ({leadsList.filter(l => l.recovery_priority === 'Hot Recovery').length})
-                      </button>
-                      <button
-                        type="button"
-                        className={`filter-chip ${leadFilter === 'booked' ? 'active' : ''}`}
-                        onClick={() => setLeadFilter('booked')}
-                      >
-                        Tours ({leadsList.filter(l => l.stage === 'APPOINTMENT_BOOKED').length})
-                      </button>
-                      <button
-                        type="button"
-                        className={`filter-chip ${leadFilter === 'noshow' ? 'active' : ''}`}
-                        onClick={() => setLeadFilter('noshow')}
-                      >
-                        No-Shows ({leadsList.filter(l => l.stage === 'NO_SHOW' || l.stage === 'RECOVERY_FOLLOW_UP').length})
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="leads-items-container">
-                    {filteredLeads.map(lead => (
-                      <div
-                        key={lead.id}
-                        className={`lead-item-card ${lead.id === selectedLeadId ? 'selected' : ''}`}
-                        onClick={() => setSelectedLeadId(lead.id)}
-                      >
-                        <div className="lead-item-avatar-col">
-                          <div className={`lead-avatar ${lead.stage === 'APPOINTMENT_BOOKED' ? 'booked' : lead.stage === 'NO_SHOW' ? 'unqualified' : 'qualified'}`}>
-                            {lead.name.slice(0, 2).toUpperCase()}
-                            <span className="online-pip" />
-                          </div>
-                        </div>
-
-                        <div className="lead-item-content">
-                          <div className="lead-item-top">
-                            <strong className="lead-name-text">
-                              {lead.name}
-                              {lead.verifiedBuyer && (
-                                <span title="Verified $1M+ Buyer">
-                                  <CheckCircle2 size={12} className="text-emerald" />
-                                </span>
-                              )}
-                            </strong>
-                            <span className="lead-time-stamp">{lead.created_at}</span>
-                          </div>
-
-                          <div className="lead-phone-line">
-                            <span>{lead.phone}</span>
-                            <span style={{
-                              fontSize: '10px',
-                              padding: '1px 6px',
-                              borderRadius: '10px',
-                              fontWeight: 700,
-                              background: lead.recovery_score >= 75 ? '#dcfce7' : lead.recovery_score >= 50 ? '#fef3c7' : '#fee2e2',
-                              color: lead.recovery_score >= 75 ? '#15803d' : lead.recovery_score >= 50 ? '#b45309' : '#b91c1c'
-                            }}>
-                              Score: {lead.recovery_score}
-                            </span>
-                          </div>
-
-                          <div style={{ margin: '4px 0', display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
-                            <span style={{ fontSize: '9px', background: '#e0f2fe', color: '#0369a1', padding: '1px 5px', borderRadius: '4px', fontWeight: 600 }}>
-                              {lead.stage}
-                            </span>
-                            <span style={{ fontSize: '9px', background: '#f1f5f9', color: '#475569', padding: '1px 5px', borderRadius: '4px', fontWeight: 600 }}>
-                              {lead.source}
-                            </span>
-                          </div>
-
-                          <small className="lead-service-snippet">{lead.service.slice(0, 68)}...</small>
-
-                          <div className="lead-budget-tag">
-                            <span>{lead.budget}</span>
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                    {filteredLeads.length === 0 && (
-                      <div className="empty-leads-search">
-                        <p>No inquiries found matching "{searchQuery}".</p>
-                        <button type="button" onClick={() => { setSearchQuery(''); setLeadFilter('all') }}>Reset filters</button>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* Right Column: Chat + Lead Detail Drawer */}
-                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-                  {/* Lead Action Control Ribbon */}
-                  <div style={{
-                    background: '#ffffff',
-                    borderBottom: '1px solid #e2e8f0',
-                    padding: '10px 20px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    boxShadow: '0 1px 2px rgba(0,0,0,0.02)'
-                  }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                      <span style={{ fontSize: '13px', fontWeight: 700, color: '#0f172a' }}>
-                        {selectedLead.name}
-                      </span>
-                      <span style={{
-                        fontSize: '11px',
-                        background: '#e0f2fe',
-                        color: '#0369a1',
-                        padding: '2px 8px',
-                        borderRadius: '12px',
-                        fontWeight: 700
-                      }}>
-                        Stage: {selectedLead.stage}
-                      </span>
-                      <span style={{ fontSize: '11px', color: '#64748b' }}>
-                        Closer: <strong>{selectedLead.assigned_agent_name ?? 'Unassigned'}</strong>
-                      </span>
-                    </div>
-
-                    <div style={{ display: 'flex', gap: '8px' }}>
-                      <button
-                        type="button"
-                        className="secondary-button small"
-                        onClick={() => handleCrmSync(selectedLead.id)}
-                        title="Sync canonical record to HubSpot & Google Sheets"
-                      >
-                        <Database size={12} /> Sync CRM
-                      </button>
-                      <button
-                        type="button"
-                        className="secondary-button small"
-                        onClick={() => setShowOverrideModal(true)}
-                        title="Manually override AI qualification"
-                      >
-                        <SlidersHorizontal size={12} /> Override
-                      </button>
-                      {selectedLead.stage === 'APPOINTMENT_BOOKED' && (
-                        <>
-                          <button
-                            type="button"
-                            className="primary-button small"
-                            style={{ background: '#16a34a', borderColor: '#16a34a' }}
-                            onClick={() => handleMarkVisited('apt-1')}
-                          >
-                            Mark Visited
-                          </button>
-                          <button
-                            type="button"
-                            className="secondary-button small"
-                            style={{ color: '#dc2626' }}
-                            onClick={() => handleTriggerNoShow('apt-1')}
-                          >
-                            Mark No-Show
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Split: WhatsApp Chat Panel */}
-                  <div style={{ flex: 1, overflow: 'hidden' }}>
-                    <WhatsAppChatPanel
-                      lead={{
-                        id: selectedLead.id,
-                        name: selectedLead.name,
-                        email: selectedLead.email,
-                        phone: selectedLead.phone,
-                        company: selectedLead.company,
-                        service: selectedLead.service,
-                        budget: selectedLead.budget,
-                        status: selectedLead.status,
-                        source: selectedLead.source,
-                        created_at: selectedLead.created_at,
-                        verifiedBuyer: selectedLead.verifiedBuyer
-                      }}
-                      onRequestAgencyChange={() => setShowRequestModal(true)}
-                    />
-                  </div>
-
-                  {/* Recovery Score & Activity Audit Bar at Bottom */}
-                  <div style={{
-                    background: '#f8fafc',
-                    borderTop: '1px solid #e2e8f0',
-                    padding: '10px 20px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    fontSize: '11px',
-                    color: '#64748b'
-                  }}>
-                    <div style={{ display: 'flex', gap: '16px' }}>
-                      <span>Intent: <strong>{selectedLead.recovery_breakdown?.intent ?? 25}/25</strong></span>
-                      <span>Budget Fit: <strong>{selectedLead.recovery_breakdown?.budgetFit ?? 25}/25</strong></span>
-                      <span>Timeline: <strong>{selectedLead.recovery_breakdown?.timeline ?? 20}/20</strong></span>
-                      <span>Engagement: <strong>{selectedLead.recovery_breakdown?.engagement ?? 15}/15</strong></span>
-                      <span>Source: <strong>{selectedLead.recovery_breakdown?.sourceQuality ?? 10}/10</strong></span>
-                    </div>
-                    <div>
-                      <span>CRM Status: <strong style={{ color: selectedLead.crm_sync_status === 'synced' ? '#16a34a' : '#d97706' }}>{selectedLead.crm_sync_status?.toUpperCase() ?? 'SYNCED'}</strong></span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* TAB 3: SITE VISITS & APPOINTMENTS */}
-            {activeTab === 'appointments' && (
-              <div>
-                <div className="section-head-row">
-                  <div>
-                    <h1 style={{ fontSize: '24px', fontWeight: 800, margin: '0 0 4px', color: '#0f172a' }}>
-                      Site Visits & Private Walkthroughs
-                    </h1>
-                    <p style={{ color: '#64748b', margin: 0 }}>
-                      Confirmed VIP property tours with conflict prevention and automated no-show recovery.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    className="primary-button"
-                    onClick={() => setShowRequestModal(true)}
-                  >
-                    <Calendar size={14} /> Schedule New Tour
+            {/* Bottom Grid: Calendar Strip + Segmented Retention/Recovery Bars */}
+            <div className="swift-2col">
+              <div className="panel" style={{ padding: '20px' }}>
+                <div className="chart-header" style={{ marginBottom: '12px' }}>
+                  <h3 className="chart-title">Upcoming Appointments</h3>
+                  <button type="button" className="link-btn" onClick={() => setActiveTab('appointments')} style={{ fontSize: '12px' }}>
+                    View all <ArrowRight size={12} />
                   </button>
                 </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '16px', margin: '20px 0' }}>
-                  {appointmentsList.map(apt => (
-                    <div key={apt.id} style={{
-                      background: '#ffffff',
-                      borderRadius: '16px',
-                      border: '1px solid #e2e8f0',
-                      padding: '20px',
-                      boxShadow: '0 2px 6px rgba(0,0,0,0.02)'
-                    }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '12px' }}>
-                        <span style={{
-                          fontSize: '11px',
-                          fontWeight: 700,
-                          padding: '3px 8px',
-                          borderRadius: '12px',
-                          background: apt.status === 'CONFIRMED' ? '#dcfce7' : apt.status === 'NO_SHOW' ? '#fee2e2' : '#f1f5f9',
-                          color: apt.status === 'CONFIRMED' ? '#15803d' : apt.status === 'NO_SHOW' ? '#b91c1c' : '#475569'
-                        }}>
-                          {apt.status === 'NO_SHOW' ? 'NO-SHOW (RECOVERING)' : apt.status}
-                        </span>
-                        <span style={{ fontSize: '11px', color: '#64748b' }}>
-                          <Clock size={12} style={{ display: 'inline', marginRight: '3px', verticalAlign: '-1px' }} />
-                          {apt.scheduled_at}
-                        </span>
+                <div className="calendar-week-strip">
+                  {[
+                    { d: 'Sun', n: 24 },
+                    { d: 'Mon', n: 25 },
+                    { d: 'Tue', n: 26 },
+                    { d: 'Wed', n: 27, active: true },
+                    { d: 'Thu', n: 28 },
+                    { d: 'Fri', n: 29 },
+                    { d: 'Sat', n: 30 },
+                  ].map(day => (
+                    <div key={day.d} className={`cal-day ${day.active ? 'active' : ''}`}>
+                      <small>{day.d}</small>
+                      <strong>{day.n}</strong>
+                    </div>
+                  ))}
+                </div>
+                <div className="apt-mini-list">
+                  {appointments.slice(0, 3).map(a => (
+                    <div key={a.id} className="apt-mini-row">
+                      <div>
+                        <strong>{a.leadName} · {a.property}</strong>
+                        <small>{a.time} · Advisor: {a.advisor}</small>
                       </div>
-
-                      <h3 style={{ margin: '0 0 4px', fontSize: '16px', fontWeight: 800, color: '#0f172a' }}>
-                        {apt.property_title}
-                      </h3>
-                      <p style={{ margin: '0 0 10px', fontSize: '12px', color: '#64748b' }}>
-                        Buyer: <strong>{apt.lead_name}</strong> · Closer: <strong>{apt.agent_name}</strong>
-                      </p>
-
-                      <div style={{ background: '#f8fafc', borderRadius: '8px', padding: '10px', fontSize: '11px', color: '#475569', marginBottom: '14px' }}>
-                        <div><strong>Location:</strong> {apt.location}</div>
-                        {apt.notes && <div style={{ marginTop: '4px' }}><strong>Notes:</strong> {apt.notes}</div>}
-                      </div>
-
-                      <div style={{ display: 'flex', gap: '8px' }}>
-                        {apt.status === 'CONFIRMED' && (
-                          <>
-                            <button
-                              type="button"
-                              className="primary-button small"
-                              style={{ flex: 1, background: '#16a34a', borderColor: '#16a34a' }}
-                              onClick={() => handleMarkVisited(apt.id)}
-                            >
-                              Mark Visited
-                            </button>
-                            <button
-                              type="button"
-                              className="secondary-button small"
-                              style={{ flex: 1, color: '#dc2626' }}
-                              onClick={() => handleTriggerNoShow(apt.id)}
-                            >
-                              No-Show Recovery
-                            </button>
-                          </>
-                        )}
-                        {apt.status === 'NO_SHOW' && (
-                          <div style={{ width: '100%', fontSize: '11px', color: '#b91c1c', background: '#fee2e2', padding: '6px 10px', borderRadius: '6px', textAlign: 'center', fontWeight: 600 }}>
-                            ⚡ Automated Recovery Flow Sent via WhatsApp
-                          </div>
-                        )}
-                        {apt.status === 'COMPLETED' && (
-                          <div style={{ width: '100%', fontSize: '11px', color: '#15803d', background: '#dcfce7', padding: '6px 10px', borderRadius: '6px', textAlign: 'center', fontWeight: 600 }}>
-                            ✓ Tour Completed
-                          </div>
-                        )}
-                      </div>
+                      <span className={`status-pill ${a.status === 'missed' ? 'pill-rose' : 'pill-purple'}`}>{a.status}</span>
                     </div>
                   ))}
                 </div>
               </div>
-            )}
 
-            {/* TAB 4: AUTONOMOUS AI LEAD JOURNEY & WORKFLOW */}
-            {activeTab === 'workflow' && (
-              <div>
-                <ClientWorkflowJourney onRequestChange={() => setShowRequestModal(true)} />
+              <RetentionSegmentedBars title="Show-Up & No-Show Recovery Rate" headline={`${showUpPct}%`} delta="Live appointment tracking" />
+            </div>
+          </div>
+          )
+        })()}
+
+        {/* 2. LEADS */}
+        {activeTab === 'leads' && (
+          <div className="swift-2col-wide">
+            <div className="panel" style={{ padding: '18px' }}>
+              <h2 style={{ margin: '0 0 12px', fontSize: '16px' }}>Qualified & Captured Leads</h2>
+              <div className="ws-cards-list">
+                {filteredLeads.map(l => (
+                  <div
+                    key={l.id}
+                    className={`lead-select-row ${selectedLead?.id === l.id ? 'active' : ''}`}
+                    onClick={() => setSelectedLeadId(l.id)}
+                  >
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <strong>{l.name}</strong>
+                        <span className="status-pill pill-purple">{l.recovery_score}/100</span>
+                      </div>
+                      <small>{l.company} · {l.budget} · {l.location}</small>
+                    </div>
+                    <span className={`status-pill ${l.stage === 'DISQUALIFIED' ? 'pill-rose' : l.stage === 'NO_SHOW' ? 'pill-amber' : 'pill-green'}`}>
+                      {l.stage}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {selectedLead ? (
+            <div className="panel" style={{ padding: '20px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '12px' }}>
+                <div>
+                  <h2 style={{ margin: 0, fontSize: '18px' }}>{selectedLead.name}</h2>
+                  <small style={{ color: '#64748b' }}>{selectedLead.email} · {selectedLead.phone}</small>
+                </div>
+                <span className="status-pill pill-purple">Score: {selectedLead.recovery_score}/100</span>
+              </div>
+              <div className="dna-summary-grid" style={{ marginBottom: '14px' }}>
+                <div><small>Budget</small><strong>{selectedLead.budget}</strong></div>
+                <div><small>Timeline</small><strong>{selectedLead.timeline}</strong></div>
+                <div><small>Financing</small><strong>{selectedLead.financing_status}</strong></div>
+                <div><small>Assigned Closer</small><strong>{selectedLead.assigned_agent_name}</strong></div>
+              </div>
+              <p style={{ fontSize: '13px', color: '#334155', lineHeight: 1.55 }}>
+                <strong>Qualification Summary:</strong> {selectedLead.service}
+              </p>
+              {selectedLead.notes && (
+                <p style={{ fontSize: '13px', color: '#475569', background: '#f8fafc', padding: '10px 12px', borderRadius: '8px' }}>
+                  <strong>Advisor Notes:</strong> {selectedLead.notes}
+                </p>
+              )}
+              <div style={{ display: 'flex', gap: '10px', marginTop: '14px', flexWrap: 'wrap' }}>
+                <button type="button" className="site-btn-primary" onClick={() => setActiveTab('conversations')}>
+                  Open AI Conversation
+                </button>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={async () => {
+                    try {
+                      const res = await api<{ output: { score: number; category: string; positive_signals: string[]; risk_signals: string[]; missing_information: string[]; recommended_next_action: string } }>('/ai-agents/lead-scoring/run', {
+                        method: 'POST',
+                        body: JSON.stringify({
+                          leadId: selectedLead.id,
+                          input: {
+                            budgetNumeric: Number(String(selectedLead.budget || '').replace(/\D/g, '')) || undefined,
+                            minimumBudget: 1000000,
+                            timelineDays: 30,
+                            messagesExchanged: 3,
+                            buyingSignals: selectedLead.service ? [selectedLead.service.slice(0, 80)] : [],
+                          },
+                        }),
+                      })
+                      setLeadScoreExplain(prev => ({ ...prev, [selectedLead.id]: res.output }))
+                      setNotice(`AI Lead Score: ${res.output.score}/100 (${res.output.category})`)
+                    } catch (err) {
+                      setNotice(err instanceof Error ? err.message : 'Failed to score lead.')
+                    }
+                  }}
+                >
+                  Run AI Score
+                </button>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={async () => {
+                    try {
+                      const res = await api<{ classification: string; score: number }>(`/leads/${selectedLead.id}/qualify`, { method: 'POST' })
+                      qc.invalidateQueries({ queryKey: ['client-leads'] })
+                      setNotice(`AI Qualification: ${res.classification} (${res.score}/100)`)
+                    } catch (err) {
+                      setNotice(err instanceof Error ? err.message : 'Failed to qualify lead.')
+                    }
+                  }}
+                >
+                  Run AI Qualify
+                </button>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={async () => {
+                    try {
+                      await api(`/leads/${selectedLead.id}/conversation/handover`, {
+                        method: 'POST',
+                        body: JSON.stringify({ reason: `Client requested human handover for ${selectedLead.name}` }),
+                      })
+                      qc.invalidateQueries({ queryKey: ['client-tasks'] })
+                      setNotice(`AI paused for ${selectedLead.name}. Human handover task created.`)
+                    } catch (err) {
+                      setNotice(err instanceof Error ? err.message : 'Failed to hand over conversation.')
+                    }
+                  }}
+                >
+                  Human Handover
+                </button>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={async () => {
+                    try {
+                      await api(`/leads/${selectedLead.id}/conversation/resume-ai`, { method: 'POST' })
+                      setNotice(`AI assistance resumed for ${selectedLead.name}.`)
+                    } catch (err) {
+                      setNotice(err instanceof Error ? err.message : 'Failed to resume AI.')
+                    }
+                  }}
+                >
+                  Resume AI
+                </button>
+              </div>
+
+              {(tasksQuery.data ?? []).filter(t => t.lead_id === selectedLead.id).length > 0 && (
+                <div style={{ marginTop: '16px', paddingTop: '12px', borderTop: '1px solid #e2e8f0' }}>
+                  <strong style={{ fontSize: '13px', display: 'block', marginBottom: '8px' }}>Follow-Up & Call Outcome Tasks</strong>
+                  {(tasksQuery.data ?? []).filter(t => t.lead_id === selectedLead.id).map(task => (
+                    <div key={task.id} className="ws-manage-card" style={{ marginBottom: '6px' }}>
+                      <div>
+                        <strong style={{ fontSize: '12px' }}>{task.title}</strong>
+                        <div style={{ fontSize: '11px', color: '#64748b' }}>Status: {task.status} {task.outcome ? `· Outcome: ${task.outcome}` : ''}</div>
+                      </div>
+                      {task.status !== 'completed' && (
+                        <select
+                          defaultValue=""
+                          onChange={async e => {
+                            if (!e.target.value) return
+                            try {
+                              await api(`/tasks/${task.id}`, {
+                                method: 'PATCH',
+                                body: JSON.stringify({ status: 'completed', outcome: e.target.value }),
+                              })
+                              qc.invalidateQueries({ queryKey: ['client-tasks'] })
+                              setNotice(`Task outcome logged: ${e.target.value}`)
+                            } catch (err) {
+                              setNotice(err instanceof Error ? err.message : 'Failed to log outcome.')
+                            }
+                          }}
+                          style={{ fontSize: '11px', height: '28px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+                        >
+                          <option value="" disabled>Log call outcome...</option>
+                          <option value="contacted">Contacted</option>
+                          <option value="interested">Interested</option>
+                          <option value="appointment_scheduled">Appointment Scheduled</option>
+                          <option value="follow_up_required">Follow-Up Required</option>
+                          <option value="not_interested">Not Interested</option>
+                          <option value="unreachable">Unreachable</option>
+                        </select>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+            ) : (
+              <div className="panel" style={{ padding: '20px', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#94a3b8' }}>
+                <span>Select a lead to view details</span>
               </div>
             )}
+          </div>
+        )}
 
-            {/* TAB 5: CAMPAIGN FUNNELS */}
-            {activeTab === 'funnels' && (
+        {/* 3. CONVERSATIONS */}
+        {activeTab === 'conversations' && (
+          <div className="swift-stack">
+            <div className="panel" style={{ padding: '14px 18px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
               <div>
-                <div className="section-head-row">
-                  <div>
-                    <h1 style={{ fontSize: '24px', fontWeight: 800, margin: '0 0 4px', color: '#0f172a' }}>Campaign Landing Pages</h1>
-                    <p style={{ color: '#64748b', margin: 0 }}>Done-for-you lead capture funnels managed by Buildicy Back Office.</p>
-                  </div>
-                  <button
-                    type="button"
-                    className="primary-button"
-                    onClick={() => setShowRequestModal(true)}
-                  >
-                    <Sparkles size={14} /> Request Landing Page Tweaks
-                  </button>
-                </div>
+                <strong>Active Lead: {selectedLead?.name ?? 'Select a lead'}</strong>{selectedLead && ` (${selectedLead.budget})`}
+                <span className="status-pill pill-amber" style={{ marginLeft: '10px' }}>
+                  {canWhatsApp ? 'WhatsApp AI Enabled (Demo Simulation)' : 'Web & Email Only (Upgrade to Growth for WhatsApp AI)'}
+                </span>
+              </div>
+              <select value={selectedLead?.id ?? ''} onChange={e => setSelectedLeadId(e.target.value)}>
+                {liveLeads.map(l => <option key={l.id} value={l.id}>{l.name} — {l.budget}</option>)}
+              </select>
+            </div>
 
-                <div className="funnels-table-card">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Campaign Name</th>
-                        <th>Public Link</th>
-                        <th>Status</th>
-                        <th>Total Visitors</th>
-                        <th>Submissions</th>
-                        <th>Conversion Rate</th>
-                        <th>Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {funnels.map(f => (
-                        <tr key={f.id}>
-                          <td><strong>{f.name}</strong></td>
-                          <td>
-                            <a
-                              href={`/public/${f.slug}`}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="funnel-public-link"
-                            >
-                              /public/{f.slug} <ExternalLink size={12} />
-                            </a>
-                          </td>
-                          <td>
-                            <span className="status-pill qualified">{f.status}</span>
-                          </td>
-                          <td><strong>{f.views}</strong></td>
-                          <td><strong>{f.submissions}</strong></td>
-                          <td>
-                            <span className="conv-highlight">{f.conversionRate}%</span>
-                          </td>
-                          <td>
-                            <button
-                              type="button"
-                              className="secondary-button small"
-                              onClick={() => {
-                                setRequestCategory('landing_page')
-                                setRequestTitle(`Changes for ${f.name}`)
-                                setShowRequestModal(true)
-                              }}
-                            >
-                              Request Tweaks
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+            {!selectedLead ? (
+              <div className="panel" style={{ padding: '24px', textAlign: 'center', color: '#94a3b8' }}>
+                Select a lead from the Leads tab to open their conversation.
+              </div>
+            ) : canWhatsApp ? (
+              <WhatsAppChatPanel
+                lead={{
+                  id: selectedLead!.id,
+                  name: selectedLead!.name,
+                  email: selectedLead!.email,
+                  phone: selectedLead!.phone,
+                  company: selectedLead!.company,
+                  service: selectedLead!.service,
+                  budget: selectedLead!.budget,
+                  status: (['new', 'qualified', 'unqualified', 'contacted', 'booked'].includes(selectedLead!.status)
+                    ? selectedLead!.status
+                    : 'qualified') as 'new' | 'qualified' | 'unqualified' | 'contacted' | 'booked',
+                  source: selectedLead!.source,
+                  created_at: selectedLead!.created_at,
+                  verifiedBuyer: (selectedLead!.recovery_score ?? 0) >= 80,
+                }}
+                onRequestAgencyChange={() => setActiveTab('request_changes')}
+              />
+            ) : (
+              <div className="panel" style={{ padding: '24px' }}>
+                <div className="entitlement-lock">
+                  <Lock size={20} />
+                  <div>
+                    <strong>WhatsApp AI Two-Way Conversations require Growth or Scale</strong>
+                    <p>Your current workspace is on the Starter package. Request a package upgrade via Buildicy Admin to activate WhatsApp AI & AI Voice Receptionist.</p>
+                  </div>
                 </div>
               </div>
             )}
           </div>
-        </main>
-      </div>
+        )}
 
-      {/* Manual Qualification Override Modal */}
-      {showOverrideModal && (
-        <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) setShowOverrideModal(false) }}>
-          <section className="modal" role="dialog" aria-modal="true" style={{ maxWidth: '440px' }}>
-            <div className="modal-heading">
-              <h2 style={{ fontSize: '18px', fontWeight: 800, margin: 0 }}>Manual Qualification Override</h2>
-              <button className="icon-btn" onClick={() => setShowOverrideModal(false)}><X size={18} /></button>
-            </div>
-            <form onSubmit={handleSaveOverride} style={{ marginTop: '16px' }}>
-              <div style={{ marginBottom: '14px' }}>
-                <label style={{ fontSize: '12px', fontWeight: 700, color: '#0f172a', display: 'block', marginBottom: '6px' }}>
-                  Target Qualification Status
-                </label>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px' }}>
-                  <button
-                    type="button"
-                    className={`cat-pill ${overrideStatus === 'qualified' ? 'active' : ''}`}
-                    onClick={() => setOverrideStatus('qualified')}
-                  >
-                    Qualified
-                  </button>
-                  <button
-                    type="button"
-                    className={`cat-pill ${overrideStatus === 'disqualified' ? 'active' : ''}`}
-                    onClick={() => setOverrideStatus('disqualified')}
-                  >
-                    Disqualified
-                  </button>
-                  <button
-                    type="button"
-                    className={`cat-pill ${overrideStatus === 'nurture' ? 'active' : ''}`}
-                    onClick={() => setOverrideStatus('nurture')}
-                  >
-                    Nurture
-                  </button>
+        {/* 4. APPOINTMENTS */}
+        {activeTab === 'appointments' && (
+          <div className="panel" style={{ padding: '20px' }}>
+            <div className="panel-head-row" style={{ marginBottom: '14px', flexWrap: 'wrap', gap: '10px' }}>
+              <h2 style={{ margin: 0, fontSize: '16px' }}>Appointments & Booking Requests</h2>
+              <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
+                <div className="seg-tabs" style={{ marginBottom: 0 }}>
+                  {(['all', 'upcoming', 'completed', 'missed', 'rescheduled', 'cancelled'] as const).map(f => (
+                    <button key={f} type="button" className={`seg-tab ${aptFilter === f ? 'active' : ''}`} onClick={() => setAptFilter(f)}>
+                      {f.charAt(0).toUpperCase() + f.slice(1)}
+                    </button>
+                  ))}
                 </div>
+                <button
+                  type="button"
+                  className="site-btn-primary"
+                  style={{ fontSize: '12px', padding: '6px 12px' }}
+                  onClick={() => {
+                    setBookLeadId(selectedLead?.id ?? liveLeads[0]?.id ?? '')
+                    setShowBookModal(true)
+                  }}
+                >
+                  <Plus size={14} /> Request Manual Booking
+                </button>
+              </div>
+            </div>
+            <table className="swift-table">
+              <thead>
+                <tr><th>Prospect</th><th>Property / Service</th><th>Advisor</th><th>Scheduled Time</th><th>Status</th><th>Action</th></tr>
+              </thead>
+              <tbody>
+                {filteredAppointments.map(a => (
+                  <tr key={a.id}>
+                    <td><strong>{a.leadName}</strong></td>
+                    <td>{a.property}</td>
+                    <td>{a.advisor}</td>
+                    <td>{a.time}</td>
+                    <td><span className={`status-pill ${a.status === 'missed' ? 'pill-rose' : a.rawStatus === 'PENDING' ? 'pill-amber' : a.status === 'completed' ? 'pill-green' : 'pill-purple'}`}>{a.rawStatus}</span></td>
+                    <td>
+                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                        {a.rawStatus === 'PENDING' && (
+                          <button
+                            type="button"
+                            className="site-btn-primary"
+                            style={{ fontSize: '11px', padding: '4px 8px' }}
+                            onClick={async () => {
+                              await api(`/appointments/${a.id}/confirm`, { method: 'POST' })
+                              qc.invalidateQueries({ queryKey: ['client-appointments'] })
+                              setNotice(`Confirmed appointment for ${a.leadName}.`)
+                            }}
+                          >
+                            Confirm
+                          </button>
+                        )}
+                        {a.status === 'upcoming' && (
+                          <button
+                            type="button"
+                            className="secondary-button"
+                            style={{ fontSize: '11px', padding: '4px 8px' }}
+                            onClick={async () => {
+                              await api(`/appointments/${a.id}/visited`, { method: 'POST' })
+                              qc.invalidateQueries({ queryKey: ['client-appointments'] })
+                              setNotice(`Marked ${a.leadName} as attended.`)
+                            }}
+                          >
+                            Attended
+                          </button>
+                        )}
+                        {a.status === 'missed' && (
+                          <button type="button" className="site-btn-primary" style={{ fontSize: '11px', padding: '4px 8px' }} onClick={() => triggerNoShowRecovery(a.id, a.leadName)}>
+                            Recover No-Show
+                          </button>
+                        )}
+                        {a.status === 'upcoming' && (
+                          <button
+                            type="button"
+                            className="secondary-button"
+                            style={{ fontSize: '11px', padding: '4px 8px' }}
+                            onClick={async () => {
+                              await api(`/appointments/${a.id}/cancel`, { method: 'POST', body: JSON.stringify({ reason: 'Cancelled by client' }) })
+                              qc.invalidateQueries({ queryKey: ['client-appointments'] })
+                              setNotice(`Cancelled appointment for ${a.leadName}.`)
+                            }}
+                          >
+                            Cancel
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* 5. FOLLOW-UPS & RECOVERY */}
+        {activeTab === 'recovery' && (
+          <div className="swift-2col">
+            <div className="panel" style={{ padding: '20px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+                <h2 style={{ margin: 0, fontSize: '16px' }}><PhoneMissed size={16} style={{ verticalAlign: '-3px' }} /> AI No-show Recovery</h2>
+                <span className="status-pill pill-green">Included in {pkgCode.toUpperCase()}</span>
+              </div>
+              <p style={{ fontSize: '13px', color: '#64748b' }}>
+                Automatically follows up when a prospect misses a booked slot and dispatches fresh calendar availability.
+              </p>
+              <div className="ws-cards-list">
+                {appointments.filter(a => a.status === 'missed' || a.status === 'rescheduled').map(a => (
+                  <div key={a.id} className="ws-manage-card">
+                    <div>
+                      <strong>{a.leadName}</strong>
+                      <small style={{ display: 'block', color: '#64748b' }}>{a.property} · {a.time}</small>
+                    </div>
+                    {a.status === 'missed' ? (
+                      <button type="button" className="site-btn-primary" onClick={() => triggerNoShowRecovery(a.id, a.leadName)}>
+                        Send Recovery Follow-up
+                      </button>
+                    ) : (
+                      <span className="status-pill pill-green">Recovered & Rescheduled</span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="panel" style={{ padding: '20px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+                <h2 style={{ margin: 0, fontSize: '16px' }}><RefreshCw size={16} style={{ verticalAlign: '-3px' }} /> AI Lead Reactivation</h2>
+                <span className={`status-pill ${canReactivate ? 'pill-purple' : 'pill-amber'}`}>
+                  {canReactivate ? 'Scale Active' : 'Scale Exclusive'}
+                </span>
+              </div>
+              {canReactivate ? (
+                <>
+                  <p style={{ fontSize: '13px', color: '#64748b' }}>
+                    Re-engage dormant or stalled buyers in your database with personalized off-market updates.
+                  </p>
+                  <div className="dna-summary-grid" style={{ marginBottom: '14px' }}>
+                    <div><small>Dormant Pool</small><strong>14 High-Intent Leads</strong></div>
+                    <div><small>Est. Pipeline</small><strong>$6.4M</strong></div>
+                  </div>
+                  <button type="button" className="site-btn-primary" onClick={triggerReactivation}>
+                    Launch Reactivation Wave (Demo Simulation)
+                  </button>
+                </>
+              ) : (
+                <div className="entitlement-lock">
+                  <Lock size={18} />
+                  <div>
+                    <strong>Available on Scale Package</strong>
+                    <p>AI Lead Reactivation is exclusive to Scale. Ask your Buildicy account manager to upgrade.</p>
+                  </div>
+                </div>
+              )}
+              {selectedLead && leadScoreExplain[selectedLead.id] && (
+                <div style={{ marginTop: '14px', padding: '12px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '8px', fontSize: '12px' }}>
+                  <strong>AI Score Breakdown: {leadScoreExplain[selectedLead.id].score}/100 ({leadScoreExplain[selectedLead.id].category})</strong>
+                  <div style={{ marginTop: '4px', color: '#15803d' }}>Positive: {leadScoreExplain[selectedLead.id].positive_signals.join(', ') || 'None'}</div>
+                  <div style={{ color: '#b45309' }}>Risks: {leadScoreExplain[selectedLead.id].risk_signals.join(', ') || 'None'}</div>
+                  <div style={{ color: '#475569' }}>Missing: {leadScoreExplain[selectedLead.id].missing_information.join(', ') || 'None'}</div>
+                  <div style={{ marginTop: '4px', color: '#0f172a' }}>Next Action: {leadScoreExplain[selectedLead.id].recommended_next_action}</div>
+                </div>
+              )}
+            </div>
+
+            <div className="panel" style={{ padding: '20px', gridColumn: '1 / -1' }}>
+              <h2 style={{ margin: '0 0 10px', fontSize: '16px' }}>Inbound & Outbound Campaigns (Approval Controlled)</h2>
+              <form
+                onSubmit={async e => {
+                  e.preventDefault()
+                  if (!newCampName.trim()) return
+                  try {
+                    await api('/campaigns', {
+                      method: 'POST',
+                      body: JSON.stringify({ name: newCampName, direction: newCampDir, objective: newCampObj || 'Lead conversion campaign', channel: 'whatsapp' }),
+                    })
+                    qc.invalidateQueries({ queryKey: ['client-campaigns'] })
+                    setNewCampName('')
+                    setNewCampObj('')
+                    setNotice('Campaign created as draft.')
+                  } catch (err) {
+                    setNotice(err instanceof Error ? err.message : 'Failed to create campaign.')
+                  }
+                }}
+                style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '14px' }}
+              >
+                <input required value={newCampName} onChange={e => setNewCampName(e.target.value)} placeholder="Campaign name..." style={{ flex: 1, minWidth: '180px', padding: '6px 10px', borderRadius: '8px', border: '1px solid #cbd5e1' }} />
+                <select value={newCampDir} onChange={e => setNewCampDir(e.target.value as 'inbound' | 'outbound')} style={{ padding: '6px 10px', borderRadius: '8px', border: '1px solid #cbd5e1' }}>
+                  <option value="inbound">Inbound</option>
+                  <option value="outbound">Outbound (Requires Approval)</option>
+                </select>
+                <input value={newCampObj} onChange={e => setNewCampObj(e.target.value)} placeholder="Objective..." style={{ flex: 1, minWidth: '180px', padding: '6px 10px', borderRadius: '8px', border: '1px solid #cbd5e1' }} />
+                <button type="submit" className="site-btn-primary">Create Campaign</button>
+              </form>
+              <div className="ws-cards-list">
+                {(campaignsQuery.data ?? []).map(cm => (
+                  <div key={cm.id} className="ws-manage-card">
+                    <div>
+                      <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                        <span className="status-pill pill-purple">{cm.direction}</span>
+                        <strong>{cm.name}</strong>
+                        <span className={`status-pill ${cm.status === 'active' ? 'pill-green' : 'pill-amber'}`}>{cm.status}</span>
+                      </div>
+                      <small style={{ color: '#64748b' }}>{cm.objective} · {cm.channel} · {cm.client_approved ? 'Client Approved' : 'Awaiting Approval'}</small>
+                    </div>
+                    <div style={{ display: 'flex', gap: '6px' }}>
+                      {!cm.client_approved && (
+                        <button
+                          type="button"
+                          className="site-btn-primary"
+                          style={{ fontSize: '11px', padding: '5px 10px' }}
+                          onClick={async () => {
+                            await api(`/campaigns/${cm.id}/approve`, { method: 'POST' })
+                            qc.invalidateQueries({ queryKey: ['client-campaigns'] })
+                            setNotice(`Approved & activated ${cm.name}.`)
+                          }}
+                        >
+                          Approve & Start
+                        </button>
+                      )}
+                      {cm.client_approved && (
+                        <button
+                          type="button"
+                          className="secondary-button"
+                          style={{ fontSize: '11px', padding: '5px 10px' }}
+                          onClick={async () => {
+                            await api(`/campaigns/${cm.id}/status`, { method: 'POST', body: JSON.stringify({ status: cm.status === 'active' ? 'paused' : 'active' }) })
+                            qc.invalidateQueries({ queryKey: ['client-campaigns'] })
+                          }}
+                        >
+                          {cm.status === 'active' ? 'Pause' : 'Resume'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 6. AI JOURNEY */}
+        {activeTab === 'journey' && (
+          <ClientWorkflowJourney
+            onRequestChange={() => setActiveTab('request_changes')}
+            onNavigateTab={tab => setActiveTab(tab)}
+          />
+        )}
+
+        {/* 7. PERFORMANCE */}
+        {activeTab === 'performance' && (
+          <div className="swift-stack">
+            <div className="swift-2col">
+              <RevenueTrendChart title="Funnel Conversion & Revenue Trend" total="$9.7M" growth="+22% vs last month" />
+              <AcquisitionSourcesDonut />
+            </div>
+
+            <div className="panel" style={{ padding: '20px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+                <div>
+                  <h2 style={{ margin: 0, fontSize: '16px' }}>AI Conversation Insights & Conversion Optimisation</h2>
+                  <p style={{ margin: '4px 0 0', fontSize: '13px', color: '#64748b' }}>
+                    Deep objection pattern mining and funnel lift recommendations.
+                  </p>
+                </div>
+                <span className={`status-pill ${canInsights ? 'pill-purple' : 'pill-amber'}`}>
+                  {canInsights ? 'Scale Exclusive Active' : 'Scale Package Required'}
+                </span>
               </div>
 
-              <div style={{ marginBottom: '16px' }}>
-                <label style={{ fontSize: '12px', fontWeight: 700, color: '#0f172a', display: 'block', marginBottom: '6px' }}>
-                  Mandatory Audit Reason
+              {canInsights && insightsQuery.data ? (
+                <div className="swift-2col">
+                  <div>
+                    <h4 style={{ margin: '0 0 8px' }}>Conversation Insights</h4>
+                    {(insightsQuery.data.conversation_insights as Array<{ topic: string; frequency_pct: number; recommendation: string }>).map(item => (
+                      <div key={item.topic} className="ws-manage-card" style={{ marginBottom: '8px' }}>
+                        <div>
+                          <strong>{item.topic} ({item.frequency_pct}%)</strong>
+                          <p style={{ margin: '4px 0 0', fontSize: '12px', color: '#475569' }}>{item.recommendation}</p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <div>
+                    <h4 style={{ margin: '0 0 8px' }}>Conversion Optimisation</h4>
+                    {(insightsQuery.data.conversion_optimisations as Array<{ area: string; lift_estimate: string; summary: string }>).map(opt => (
+                      <div key={opt.area} className="ws-manage-card" style={{ marginBottom: '8px' }}>
+                        <div>
+                          <strong>{opt.area} <span className="status-pill pill-green">{opt.lift_estimate}</span></strong>
+                          <p style={{ margin: '4px 0 0', fontSize: '12px', color: '#475569' }}>{opt.summary}</p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="entitlement-lock">
+                  <Lock size={18} />
+                  <div>
+                    <strong>Scale Package Exclusive</strong>
+                    <p>AI Conversation Insights and Conversion Optimisation are unlocked on the Scale package.</p>
+                  </div>
+                </div>
+              )}
+              {selectedLead && leadScoreExplain[selectedLead.id] && (
+                <div style={{ marginTop: '14px', padding: '12px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '8px', fontSize: '12px' }}>
+                  <strong>AI Score Breakdown: {leadScoreExplain[selectedLead.id].score}/100 ({leadScoreExplain[selectedLead.id].category})</strong>
+                  <div style={{ marginTop: '4px', color: '#15803d' }}>Positive: {leadScoreExplain[selectedLead.id].positive_signals.join(', ') || 'None'}</div>
+                  <div style={{ color: '#b45309' }}>Risks: {leadScoreExplain[selectedLead.id].risk_signals.join(', ') || 'None'}</div>
+                  <div style={{ color: '#475569' }}>Missing: {leadScoreExplain[selectedLead.id].missing_information.join(', ') || 'None'}</div>
+                  <div style={{ marginTop: '4px', color: '#0f172a' }}>Next Action: {leadScoreExplain[selectedLead.id].recommended_next_action}</div>
+                </div>
+              )}
+            </div>
+
+            <div className="panel" style={{ padding: '20px' }}>
+              <h3 style={{ margin: '0 0 10px', fontSize: '15px' }}>Persisted Funnel Diagnostics (Conversion Intelligence)</h3>
+              {convIntelQuery.data && (
+                <>
+                  <div className="dna-summary-grid" style={{ marginBottom: '12px' }}>
+                    <div><small>Enquiries</small><strong>{convIntelQuery.data.funnel_counts.enquiries_received}</strong></div>
+                    <div><small>Qualified</small><strong>{convIntelQuery.data.funnel_counts.qualified}</strong></div>
+                    <div><small>Booked</small><strong>{convIntelQuery.data.funnel_counts.booked}</strong></div>
+                    <div><small>No-Shows</small><strong>{convIntelQuery.data.funnel_counts.no_shows}</strong></div>
+                  </div>
+                  {convIntelQuery.data.findings.map((f, idx) => (
+                    <div key={idx} className="ws-manage-card" style={{ marginBottom: '8px' }}>
+                      <div>
+                        <strong>{f.problem}</strong>
+                        <p style={{ margin: '4px 0', fontSize: '12px', color: '#475569' }}>Evidence: {f.evidence} · Likely cause: {f.likely_cause}</p>
+                        <small style={{ color: '#0f766e' }}>Recommendation: {f.recommendation}</small>
+                      </div>
+                    </div>
+                  ))}
+                </>
+              )}
+            </div>
+
+            <div className="panel" style={{ padding: '20px' }}>
+              <h3 style={{ margin: '0 0 12px', fontSize: '15px' }}>Active DFY Public Funnels</h3>
+              <div className="ws-cards-list">
+                {(funnelsAnalyticsQuery.data ?? []).map(f => (
+                  <div key={f.slug} className="ws-manage-card">
+                    <div>
+                      <strong>{f.name}</strong>
+                      <small style={{ display: 'block', color: '#64748b' }}>/public/{f.slug} · {f.views} views · {f.conversionRate}% conversion</small>
+                    </div>
+                    <a href={`/public/${f.slug}`} target="_blank" rel="noreferrer" className="secondary-button" style={{ textDecoration: 'none', fontSize: '12px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                      Preview Funnel <ExternalLink size={12} />
+                    </a>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 8. BUSINESS PROFILE (Business DNA) */}
+        {activeTab === 'business_profile' && (
+          <BusinessDnaPanel mode="client" />
+        )}
+
+        {/* 8B. CONNECTIONS & INTEGRATIONS */}
+        {activeTab === 'integrations' && (
+          <div className="swift-stack">
+            <IntegrationHub workspaceId={sessionStorage.getItem('buildicy_workspace_id') || '00000000-0000-4000-8000-000000000001'} />
+            <div className="panel" style={{ padding: '20px' }}>
+              <h3 style={{ margin: '0 0 8px', fontSize: '15px' }}>Calendar & Email Provider Status</h3>
+              <div className="dna-summary-grid">
+                <div><small>Google Calendar (Mode A)</small><strong>Not Connected (Manual Mode B Active)</strong></div>
+                <div><small>Transactional Email (Resend)</small><strong>Configured via Server Env</strong></div>
+                <div><small>Anonymous Visitor Sessions</small><strong>{(visitorSessionsQuery.data ?? []).length} recorded</strong></div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 8C. FUNNELS */}
+        {activeTab === 'funnels' && (
+          <div className="panel" style={{ padding: '20px' }}>
+            <div className="panel-head-row" style={{ marginBottom: '14px' }}>
+              <div>
+                <h2 style={{ margin: 0, fontSize: '16px' }}>Inbound & Outbound Funnels</h2>
+                <p style={{ margin: '4px 0 0', fontSize: '13px', color: '#64748b' }}>Create, publish, pause, and preview lead capture funnels.</p>
+              </div>
+              <button type="button" className="site-btn-primary" onClick={() => setShowCreateFunnel(true)}>
+                <Plus size={14} /> Create Funnel
+              </button>
+            </div>
+            <div className="table-wrap">
+              <table className="swift-table">
+                <thead>
+                  <tr><th>Funnel</th><th>Slug</th><th>Views / Conv</th><th>Status</th><th>Actions</th></tr>
+                </thead>
+                <tbody>
+                  {(funnelsListQuery.data ?? []).map(f => {
+                    const m = (funnelsAnalyticsQuery.data ?? []).find(x => x.id === f.id)
+                    return (
+                      <tr key={f.id}>
+                        <td><strong>{f.name}</strong><div style={{ fontSize: '11px', color: '#64748b' }}>{f.headline}</div></td>
+                        <td><code>/public/{f.slug}</code></td>
+                        <td style={{ fontSize: '12px' }}>{m ? `${m.views} views · ${m.submissions} leads (${m.conversionRate}%)` : '—'}</td>
+                        <td><span className={`status-pill ${f.status === 'published' ? 'pill-green' : 'pill-amber'}`}>{f.status}</span></td>
+                        <td>
+                          <div style={{ display: 'flex', gap: '6px' }}>
+                            <button
+                              type="button"
+                              className="secondary-button"
+                              style={{ fontSize: '11px', padding: '4px 8px' }}
+                              onClick={async () => {
+                                await api(`/funnels/${f.id}/${f.status === 'published' ? 'deactivate' : 'publish'}`, { method: 'POST' })
+                                qc.invalidateQueries({ queryKey: ['client-funnels-list'] })
+                                qc.invalidateQueries({ queryKey: ['client-funnels-analytics'] })
+                                setNotice(`Funnel ${f.status === 'published' ? 'deactivated' : 'published'}.`)
+                              }}
+                            >
+                              {f.status === 'published' ? 'Deactivate' : 'Publish'}
+                            </button>
+                            <a href={`/public/${f.slug}`} target="_blank" rel="noreferrer" className="secondary-button" style={{ fontSize: '11px', padding: '4px 8px', textDecoration: 'none' }}>
+                              Preview
+                            </a>
+                          </div>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* 8D. CAMPAIGNS */}
+        {activeTab === 'campaigns' && (
+          <div className="panel" style={{ padding: '20px' }}>
+            <h2 style={{ margin: '0 0 6px', fontSize: '16px' }}>Inbound & Outbound Campaigns</h2>
+            <p style={{ margin: '0 0 14px', fontSize: '13px', color: '#64748b' }}>
+              Outbound campaigns require explicit client approval before activation or dispatch.
+            </p>
+            <form
+              onSubmit={async e => {
+                e.preventDefault()
+                if (!newCampName.trim()) return
+                try {
+                  await api('/campaigns', {
+                    method: 'POST',
+                    body: JSON.stringify({ name: newCampName, direction: newCampDir, objective: newCampObj || 'Lead conversion campaign', channel: 'whatsapp' }),
+                  })
+                  qc.invalidateQueries({ queryKey: ['client-campaigns'] })
+                  setNewCampName('')
+                  setNewCampObj('')
+                  setNotice('Campaign created as draft.')
+                } catch (err) {
+                  setNotice(err instanceof Error ? err.message : 'Failed to create campaign.')
+                }
+              }}
+              style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '14px' }}
+            >
+              <input required value={newCampName} onChange={e => setNewCampName(e.target.value)} placeholder="Campaign name..." style={{ flex: 1, minWidth: '180px', padding: '6px 10px', borderRadius: '8px', border: '1px solid #cbd5e1' }} />
+              <select value={newCampDir} onChange={e => setNewCampDir(e.target.value as 'inbound' | 'outbound')} style={{ padding: '6px 10px', borderRadius: '8px', border: '1px solid #cbd5e1' }}>
+                <option value="inbound">Inbound</option>
+                <option value="outbound">Outbound (Requires Approval)</option>
+              </select>
+              <input value={newCampObj} onChange={e => setNewCampObj(e.target.value)} placeholder="Objective..." style={{ flex: 1, minWidth: '180px', padding: '6px 10px', borderRadius: '8px', border: '1px solid #cbd5e1' }} />
+              <button type="submit" className="site-btn-primary">Create Campaign</button>
+            </form>
+            <div className="ws-cards-list">
+              {(campaignsQuery.data ?? []).map(cm => (
+                <div key={cm.id} className="ws-manage-card">
+                  <div>
+                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                      <span className="status-pill pill-purple">{cm.direction}</span>
+                      <strong>{cm.name}</strong>
+                      <span className={`status-pill ${cm.status === 'active' ? 'pill-green' : 'pill-amber'}`}>{cm.status}</span>
+                    </div>
+                    <small style={{ color: '#64748b' }}>{cm.objective} · {cm.channel} · {cm.client_approved ? 'Client Approved' : 'Awaiting Approval'}</small>
+                  </div>
+                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                    {!cm.client_approved && (
+                      <button
+                        type="button"
+                        className="site-btn-primary"
+                        style={{ fontSize: '11px', padding: '5px 10px' }}
+                        onClick={async () => {
+                          await api(`/campaigns/${cm.id}/approve`, { method: 'POST' })
+                          qc.invalidateQueries({ queryKey: ['client-campaigns'] })
+                          setNotice(`Approved & activated ${cm.name}.`)
+                        }}
+                      >
+                        Approve & Start
+                      </button>
+                    )}
+                    {cm.client_approved && (
+                      <>
+                        <button
+                          type="button"
+                          className="secondary-button"
+                          style={{ fontSize: '11px', padding: '5px 10px' }}
+                          onClick={async () => {
+                            await api(`/campaigns/${cm.id}/status`, { method: 'POST', body: JSON.stringify({ status: cm.status === 'active' ? 'paused' : 'active' }) })
+                            qc.invalidateQueries({ queryKey: ['client-campaigns'] })
+                          }}
+                        >
+                          {cm.status === 'active' ? 'Pause' : 'Resume'}
+                        </button>
+                        <button
+                          type="button"
+                          className="secondary-button"
+                          style={{ fontSize: '11px', padding: '5px 10px' }}
+                          onClick={async () => {
+                            const res = await api<{ delivery_mode: string; dispatched_count: number }>(`/campaigns/${cm.id}/dispatch`, { method: 'POST' })
+                            setNotice(`Dispatched (${res.delivery_mode}): ${res.dispatched_count} eligible leads.`)
+                          }}
+                        >
+                          Run Dispatch
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* 9. REQUEST CHANGES */}
+        {activeTab === 'request_changes' && (
+          <div className="swift-2col">
+            <div className="panel" style={{ padding: '20px' }}>
+              <h2 style={{ margin: '0 0 6px', fontSize: '16px' }}>Request a System or Funnel Change</h2>
+              <p style={{ margin: '0 0 16px', fontSize: '13px', color: '#64748b' }}>
+                Need a new headline, updated qualifying question, or AI behavior adjustment? Tell our team—we handle the technical implementation.
+              </p>
+              <form onSubmit={submitChangeRequest} className="dna-form-section">
+                <label>Category
+                  <select value={crCategory} onChange={e => setCrCategory(e.target.value as typeof crCategory)}>
+                    <option value="landing_page">Landing Page & Copy</option>
+                    <option value="funnel_questions">Funnel Questions</option>
+                    <option value="ai_channels">AI Behaviour & Channels</option>
+                    <option value="qualification_criteria">Business Rules & Criteria</option>
+                  </select>
                 </label>
-                <textarea
-                  required
-                  rows={3}
-                  className="premium-modal-textarea"
-                  placeholder="Explain why you are overriding the AI qualification decision..."
-                  value={overrideReason}
-                  onChange={e => setOverrideReason(e.target.value)}
-                />
-              </div>
+                <label style={{ marginTop: '10px', display: 'block' }}>Priority
+                  <select value={crPriority} onChange={e => setCrPriority(e.target.value as typeof crPriority)}>
+                    <option value="medium">Standard (24h)</option>
+                    <option value="high">High Priority</option>
+                    <option value="urgent">Urgent</option>
+                  </select>
+                </label>
+                <label style={{ marginTop: '10px', display: 'block' }}>Request Title
+                  <input required value={crTitle} onChange={e => setCrTitle(e.target.value)} placeholder="e.g. Highlight Palm Beach off-market villas" />
+                </label>
+                <label style={{ marginTop: '10px', display: 'block' }}>Details
+                  <textarea rows={4} required value={crDesc} onChange={e => setCrDesc(e.target.value)} placeholder="Describe what you would like updated..." />
+                </label>
+                <button type="submit" className="site-btn-primary" style={{ marginTop: '12px' }}>
+                  Submit Request to Buildicy
+                </button>
+              </form>
+            </div>
 
-              <div className="modal-actions" style={{ justifyContent: 'flex-end', gap: '8px' }}>
-                <button type="button" className="secondary-button" onClick={() => setShowOverrideModal(false)}>
-                  Cancel
+            <div className="panel" style={{ padding: '20px' }}>
+              <h2 style={{ margin: '0 0 12px', fontSize: '16px' }}>Submitted Requests</h2>
+              <div className="ws-cards-list">
+                {(changeRequests.data ?? []).map(cr => (
+                  <div key={cr.id} className="ws-manage-card">
+                    <div>
+                      <strong>{cr.title}</strong>
+                      <p style={{ margin: '4px 0 0', fontSize: '12px', color: '#475569' }}>{cr.description}</p>
+                    </div>
+                    <span className={`status-pill ${cr.status === 'completed' ? 'pill-green' : 'pill-amber'}`}>{cr.status}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 10. NOTIFICATIONS */}
+        {activeTab === 'notifications' && (
+          <div className="panel" style={{ padding: '20px' }}>
+            <h2 style={{ margin: '0 0 14px', fontSize: '16px' }}>Notifications & Alerts</h2>
+            <div className="ws-cards-list">
+              {(notifications.data ?? []).map(n => (
+                <div key={n.id} className="ws-manage-card">
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      {!n.read && <span className="status-pill pill-purple">NEW</span>}
+                      <strong>{n.title}</strong>
+                    </div>
+                    <p style={{ margin: '4px 0 0', fontSize: '13px', color: '#475569' }}>{n.body}</p>
+                  </div>
+                  {!n.read && (
+                    <button
+                      type="button"
+                      className="secondary-button"
+                      onClick={async () => {
+                        try {
+                          await api(`/notifications/${n.id}/read`, { method: 'POST' })
+                          qc.invalidateQueries({ queryKey: ['client-notifications'] })
+                        } catch {
+                          setNotice('Unable to mark notification as read.')
+                        }
+                      }}
+                    >
+                      <CheckCircle2 size={14} /> Mark Read
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* 11. TEAM & SETTINGS */}
+        {activeTab === 'team_settings' && (
+          <div className="swift-2col">
+            <div className="panel" style={{ padding: '20px' }}>
+              <h2 style={{ margin: '0 0 12px', fontSize: '16px' }}>Team Access</h2>
+              <table className="swift-table">
+                <thead><tr><th>Member</th><th>Email</th><th>Role</th><th>Status</th></tr></thead>
+                <tbody>
+                  {(teamQuery.data ?? []).map(m => (
+                    <tr key={m.id}>
+                      <td><strong>{m.name}</strong></td>
+                      <td>{m.email}</td>
+                      <td>{m.role}</td>
+                      <td><span className="status-pill pill-green">{m.status}</span></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="panel" style={{ padding: '20px' }}>
+              <h2 style={{ margin: '0 0 12px', fontSize: '16px' }}>Account & Package Summary</h2>
+              <p style={{ fontSize: '13px', color: '#475569' }}>
+                Your AI system, qualification policies, and integrations are fully managed by Buildicy. Need to adjust team permissions or upgrade your package? Submit a request anytime.
+              </p>
+              <div className="dna-summary-grid">
+                <div><small>Active Package</small><strong>{entitlements.data?.name ?? 'Scale'}</strong></div>
+                <div><small>AI No-Show Recovery</small><strong>Enabled</strong></div>
+                <div><small>WhatsApp AI</small><strong>{canWhatsApp ? 'Enabled (Demo Sim)' : 'Growth / Scale'}</strong></div>
+                <div><small>Lead Reactivation</small><strong>{canReactivate ? 'Enabled' : 'Scale Only'}</strong></div>
+              </div>
+            </div>
+
+            <div className="panel" style={{ padding: '20px', gridColumn: '1 / -1' }}>
+              <div className="panel-head-row" style={{ marginBottom: '10px' }}>
+                <div>
+                  <h2 style={{ margin: 0, fontSize: '16px' }}>Website Visitor Tracking Pixel</h2>
+                  <p style={{ margin: '4px 0 0', fontSize: '12px', color: '#64748b' }}>
+                    Captures anonymous page/session events and links identity only upon consented form or chat submission.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={async () => {
+                    await api('/public/visitor-events', {
+                      method: 'POST',
+                      body: JSON.stringify({ workspace_slug: 'prestige-realty', session_key: `sess-${Date.now()}`, event_type: 'page_view', page_url: window.location.origin + '/public/luxury-villa-inquiry', consent_granted: true }),
+                    })
+                    qc.invalidateQueries({ queryKey: ['client-visitor-sessions'] })
+                    setNotice('Test anonymous visitor event recorded.')
+                  }}
+                >
+                  Send Test Visitor Event
                 </button>
-                <button type="submit" className="primary-button">
-                  Save Override
-                </button>
+              </div>
+              <div style={{ fontSize: '12px', color: '#475569' }}>
+                Recorded Anonymous Sessions: <strong>{(visitorSessionsQuery.data ?? []).length}</strong>
+              </div>
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* Create Funnel Modal */}
+      {showCreateFunnel && (
+        <div className="modal-backdrop">
+          <div className="modal-card">
+            <h3>Create Lead Capture Funnel</h3>
+            <form
+              onSubmit={async e => {
+                e.preventDefault()
+                try {
+                  await api('/funnels', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                      name: newFunnelName,
+                      slug: newFunnelSlug || newFunnelName.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+                      headline: newFunnelHeadline || newFunnelName,
+                      description: 'Submit your details and our AI assistant will qualify and schedule your consultation.',
+                      fields: [
+                        { key: 'name', label: 'Full Name', type: 'text', required: true, position: 0 },
+                        { key: 'email', label: 'Email', type: 'email', required: true, position: 1 },
+                        { key: 'service', label: 'How can we help?', type: 'textarea', required: true, position: 2 },
+                        { key: 'consent', label: 'I consent to be contacted.', type: 'checkbox', required: true, position: 3 },
+                      ],
+                    }),
+                  })
+                  qc.invalidateQueries({ queryKey: ['client-funnels-list'] })
+                  setShowCreateFunnel(false)
+                  setNewFunnelName('')
+                  setNewFunnelSlug('')
+                  setNewFunnelHeadline('')
+                  setNotice('Funnel created as draft. Click Publish to make it live.')
+                } catch (err) {
+                  setNotice(err instanceof Error ? err.message : 'Failed to create funnel.')
+                }
+              }}
+            >
+              <label>Funnel Name
+                <input required value={newFunnelName} onChange={e => setNewFunnelName(e.target.value)} placeholder="e.g. Consultation Intake" />
+              </label>
+              <label>URL Slug
+                <input value={newFunnelSlug} onChange={e => setNewFunnelSlug(e.target.value)} placeholder="consultation-intake" />
+              </label>
+              <label>Headline
+                <input value={newFunnelHeadline} onChange={e => setNewFunnelHeadline(e.target.value)} placeholder="Book your consultation" />
+              </label>
+              <div className="modal-actions">
+                <button type="button" className="secondary-button" onClick={() => setShowCreateFunnel(false)}>Cancel</button>
+                <button type="submit" className="site-btn-primary">Create Draft Funnel</button>
               </div>
             </form>
-          </section>
+          </div>
         </div>
       )}
 
-      {/* Client Change Request Modal */}
-      {showRequestModal && (
-        <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) setShowRequestModal(false) }}>
-          <section className="modal premium-request-modal" role="dialog" aria-modal="true">
-            <div className="modal-heading">
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                <span className="premium-modal-badge">
-                  <Sparkles size={18} />
-                </span>
-                <div>
-                  <h2 style={{ margin: 0, fontSize: '18px' }}>Request Agency Customization</h2>
-                  <small style={{ color: '#64748b' }}>Delivered directly to Buildicy Agency Back Office</small>
-                </div>
+      {/* Manual Booking Request Modal (Mode B) */}
+      {showBookModal && (
+        <div className="modal-backdrop">
+          <div className="modal-card">
+            <h3>Request Manual Booking (Mode B)</h3>
+            <p style={{ fontSize: '12px', color: '#64748b', marginTop: 0 }}>Creates a PENDING booking request requiring human confirmation.</p>
+            <form
+              onSubmit={async e => {
+                e.preventDefault()
+                try {
+                  const startIso = new Date(bookStart).toISOString()
+                  const endIso = new Date(new Date(bookStart).getTime() + 60 * 60000).toISOString()
+                  await api('/appointments', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                      lead_id: bookLeadId,
+                      booking_mode: 'manual',
+                      appointment_type: 'consultation',
+                      start_time: startIso,
+                      end_time: endIso,
+                      location: bookLocation,
+                    }),
+                  })
+                  qc.invalidateQueries({ queryKey: ['client-appointments'] })
+                  setShowBookModal(false)
+                  setBookStart('')
+                  setNotice('Pending booking request created. Confirm once scheduled with prospect.')
+                } catch (err) {
+                  setNotice(err instanceof Error ? err.message : 'Failed to create booking request.')
+                }
+              }}
+            >
+              <label>Lead
+                <select required value={bookLeadId} onChange={e => setBookLeadId(e.target.value)}>
+                  {liveLeads.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
+                </select>
+              </label>
+              <label>Preferred Date & Time
+                <input required type="datetime-local" value={bookStart} onChange={e => setBookStart(e.target.value)} />
+              </label>
+              <label>Location / Channel
+                <input required value={bookLocation} onChange={e => setBookLocation(e.target.value)} />
+              </label>
+              <div className="modal-actions">
+                <button type="button" className="secondary-button" onClick={() => setShowBookModal(false)}>Cancel</button>
+                <button type="submit" className="site-btn-primary">Create Pending Request</button>
               </div>
-              <button className="icon-btn" onClick={() => setShowRequestModal(false)}><X size={18} /></button>
-            </div>
-
-            {requestSuccess ? (
-              <div className="toast" style={{ margin: '18px 0', background: '#dcfce7', color: '#15803d', border: '1px solid #bbf7d0' }}>
-                <CheckCircle2 size={16} /> {requestSuccess}
-              </div>
-            ) : (
-              <form onSubmit={handleSubmitChangeRequest} style={{ marginTop: '16px' }}>
-                <div style={{ marginBottom: '14px' }}>
-                  <label style={{ fontSize: '12px', fontWeight: 700, color: '#0f172a', display: 'block', marginBottom: '6px' }}>
-                    Request Category
-                  </label>
-                  <div className="category-pills-row">
-                    <button
-                      type="button"
-                      className={`cat-pill ${requestCategory === 'landing_page' ? 'active' : ''}`}
-                      onClick={() => setRequestCategory('landing_page')}
-                    >
-                      <FileText size={13} /> Landing Page & Copy
-                    </button>
-                    <button
-                      type="button"
-                      className={`cat-pill ${requestCategory === 'ai_channels' ? 'active' : ''}`}
-                      onClick={() => setRequestCategory('ai_channels')}
-                    >
-                      <MessageSquare size={13} /> WhatsApp AI Criteria
-                    </button>
-                    <button
-                      type="button"
-                      className={`cat-pill ${requestCategory === 'funnel_questions' ? 'active' : ''}`}
-                      onClick={() => setRequestCategory('funnel_questions')}
-                    >
-                      <SlidersHorizontal size={13} /> Form Questionnaire
-                    </button>
-                  </div>
-                </div>
-
-                <div style={{ marginBottom: '14px' }}>
-                  <label style={{ fontSize: '12px', fontWeight: 700, color: '#0f172a', display: 'block', marginBottom: '6px' }}>
-                    Request Title
-                  </label>
-                  <input
-                    required
-                    className="premium-modal-input"
-                    placeholder="e.g. Update Biscayne Villa listing price to $3.5M reserve"
-                    value={requestTitle}
-                    onChange={e => setRequestTitle(e.target.value)}
-                  />
-                </div>
-
-                <div style={{ marginBottom: '14px' }}>
-                  <label style={{ fontSize: '12px', fontWeight: 700, color: '#0f172a', display: 'block', marginBottom: '6px' }}>
-                    Detailed Requirements
-                  </label>
-                  <textarea
-                    required
-                    className="premium-modal-textarea"
-                    rows={4}
-                    placeholder="Describe the exact criteria, prompt adjustments, or design tweaks you would like our agency team to deploy..."
-                    value={requestDesc}
-                    onChange={e => setRequestDesc(e.target.value)}
-                  />
-                </div>
-
-                <div style={{ marginBottom: '18px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ fontSize: '11px', color: '#64748b' }}>Turnaround Priority:</span>
-                  <div style={{ display: 'flex', gap: '8px' }}>
-                    <button
-                      type="button"
-                      className={`priority-chip ${requestPriority === 'normal' ? 'active' : ''}`}
-                      onClick={() => setRequestPriority('normal')}
-                    >
-                      Standard (24h)
-                    </button>
-                    <button
-                      type="button"
-                      className={`priority-chip urgent ${requestPriority === 'urgent' ? 'active' : ''}`}
-                      onClick={() => setRequestPriority('urgent')}
-                    >
-                      ⚡ Urgent (4h SLA)
-                    </button>
-                  </div>
-                </div>
-
-                <div className="modal-actions" style={{ justifyContent: 'flex-end', gap: '10px' }}>
-                  <button type="button" className="secondary-button" onClick={() => setShowRequestModal(false)}>
-                    Cancel
-                  </button>
-                  <button type="submit" className="primary-button">
-                    Submit Ticket <ArrowRight size={14} />
-                  </button>
-                </div>
-              </form>
-            )}
-          </section>
+            </form>
+          </div>
         </div>
       )}
     </div>

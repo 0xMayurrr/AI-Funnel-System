@@ -185,12 +185,13 @@ To seed all tables, roles, real estate funnels, and accounts into your Supabase 
 ## 💻 Local Setup & Running
 
 ### Requirements
-- Node.js 20 or newer
-- npm
+- Node.js 22 LTS (minimum Node.js 20+)
+- npm (lockfile-managed via `package-lock.json`)
 
 ### 1. Install Dependencies
 ```sh
-npm install
+# Reproducible install matching CI
+npm ci
 ```
 
 ### 2. Environment Configuration
@@ -215,35 +216,33 @@ npm run dev
 
 ---
 
-## 🧪 Automated Verification & Tests
+## 🧪 Automated Verification, CI & Local Validation
 
-To run typechecking, production build, and all unit/integration tests:
+GitHub Actions CI (`.github/workflows/ci.yml`) runs automatically on pushes and pull requests to `main` using Node.js 22, `npm ci`, and `DEMO_MODE=true`.
+
+To reproduce the exact CI validation sequence locally:
 
 ```sh
-# Typecheck
+# 1. Clean install from lockfile (optional if already installed)
+npm ci
+
+# 2. Typecheck (app + worker + shared packages)
 npm run typecheck
 
-# Production Vite Build
+# 3. Production Vite + TypeScript Build
 npm run build
 
-# Integration Test Suite
+# 4. Integration & Unit Test Suite (isolated in-memory demo mode)
 npm test
 ```
 
-### Test Coverage (13/13 Passing):
-- `funnel creation, publish and public lead intake work end to end`
-- `public submissions reject invalid consent and malformed required fields`
-- `demo funnel can be edited into a draft and deactivated`
-- `funnel page views and visitor conversion rates are tracked and calculated`
-- `knowledge base supports creation, file ingestion, editing and deletion`
-- `lead qualification conversation flow persists messages and AI drafts`
-- `back office operations overview and service package assignment work`
-- `client change requests and agency DFY queue work end to end`
-- `public form input requires valid contact details and affirmative consent`
-- `funnel configuration supplies a validated starter form`
-- `AI output rejects invalid scores and uncertain classifications remain explicit`
-- `workflow state transitions allow retry and reject terminal-state resurrection`
-- `module registry enables only registered and available modules`
+### Test Coverage (33/33 Passing across 6 test files):
+- `tests/api.test.ts` — Funnel CRUD/publish, public intake validation, views/conversion tracking, knowledge base CRUD, conversation AI drafts, back office overview, change requests
+- `tests/contracts.test.ts` — Zod contract validation for public forms, funnel starter config, and AI qualification output
+- `tests/growth_systems.test.ts` — Package entitlements (`starter`/`growth`/`scale`), Business DNA analyzer, Growth Engine planner, API package gating
+- `tests/recovery_platform.test.ts` — 15-stage lead transitions, recovery scoring, leakage detection, deduplication, appointments/conflicts, no-show recovery, missed-call webhook, CRM sync, analytics
+- `tests/security_and_e2e.test.ts` — Unauthenticated `401`, client `403` on admin routes, live-mode rejection of demo tokens and unsigned webhooks, multi-tenant isolation, Prestige Luxury Realty E2E lifecycle
+- `tests/workflow.test.ts` — Workflow state machine transitions and module registry gating
 
 ---
 

@@ -20,21 +20,29 @@ CREATE INDEX IF NOT EXISTS idx_change_requests_status ON client_change_requests(
 
 ALTER TABLE client_change_requests ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS "Workspaces view own change requests" ON client_change_requests;
+DROP POLICY IF EXISTS "Workspaces create change requests" ON client_change_requests;
+DROP POLICY IF EXISTS "Admins update change requests" ON client_change_requests;
+
 CREATE POLICY "Workspaces view own change requests"
-  ON client_change_requests FOR SELECT
+  ON client_change_requests FOR SELECT TO authenticated
   USING (
-    workspace_id = auth_workspace_id() OR
-    EXISTS (SELECT 1 FROM platform_admins WHERE profile_id = auth.uid())
+    public.is_workspace_member(workspace_id) OR
+    public.is_platform_admin()
   );
 
 CREATE POLICY "Workspaces create change requests"
-  ON client_change_requests FOR INSERT
+  ON client_change_requests FOR INSERT TO authenticated
   WITH CHECK (
-    workspace_id = auth_workspace_id()
+    public.is_workspace_member(workspace_id) OR
+    public.is_platform_admin()
   );
 
 CREATE POLICY "Admins update change requests"
-  ON client_change_requests FOR UPDATE
+  ON client_change_requests FOR UPDATE TO authenticated
   USING (
-    EXISTS (SELECT 1 FROM platform_admins WHERE profile_id = auth.uid())
+    public.is_platform_admin()
+  )
+  WITH CHECK (
+    public.is_platform_admin()
   );

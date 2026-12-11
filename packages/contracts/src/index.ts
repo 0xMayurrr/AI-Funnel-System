@@ -188,11 +188,17 @@ export type RoutingRule = z.infer<typeof routingRuleSchema>
 export const appointmentCreateSchema = z.object({
   lead_id: z.string(),
   agent_id: z.string().optional(),
+  conversation_id: z.string().optional(),
+  title: z.string().trim().min(1).max(200).optional(),
   appointment_type: z.enum(['site_visit', 'consultation', 'virtual_meeting']).default('site_visit'),
   property_id: z.string().optional(),
   start_time: z.string(),
   end_time: z.string(),
   timezone: z.string().default('Asia/Kolkata'),
+  booking_mode: z.enum(['connected_calendar', 'manual']).optional(),
+  booking_source: z.string().max(80).optional(),
+  external_calendar_event_id: z.string().max(255).optional(),
+  external_calendar_provider: z.string().max(80).optional(),
   location: z.string().optional(),
   notes: z.string().optional()
 })
@@ -246,3 +252,103 @@ export const changeRequestSchema = z.object({
   priority: z.enum(['low', 'medium', 'high', 'urgent']).default('medium'),
 })
 export type ChangeRequestInput = z.infer<typeof changeRequestSchema>
+
+// Business DNA Guided Onboarding Schema
+export const businessDnaSchema = z.object({
+  business_profile: z.object({
+    business_name: z.string().trim().min(2).max(160),
+    industry: z.string().trim().min(2).max(120),
+    location: z.string().trim().min(2).max(160),
+    business_hours: z.string().trim().max(200).default('Mon–Sat, 9:00 AM – 7:00 PM'),
+    timezone: z.string().trim().max(80).default('America/New_York'),
+    brand_tone: z.string().trim().max(200).default('Executive, discreet, consultative'),
+  }),
+  services_and_products: z.object({
+    offerings: z.array(z.string().trim().min(1)).min(1),
+    minimum_budget: z.number().min(0).default(1000000),
+    currency: z.string().trim().max(10).default('USD'),
+    pricing_notes: z.string().trim().max(2000).default(''),
+  }),
+  website_extraction: z.object({
+    website_url: z.string().trim().max(300).default(''),
+    extracted_summary: z.string().trim().max(4000).default(''),
+    extraction_status: z.enum(['not_started', 'extracted', 'verified']).default('not_started'),
+  }),
+  documents: z.array(z.object({
+    id: z.string(),
+    name: z.string(),
+    category: z.enum(['pdf', 'brochure', 'faq', 'price_list', 'policy']),
+    status: z.enum(['uploaded', 'processed', 'approved']).default('uploaded'),
+    summary: z.string().default(''),
+  })).default([]),
+  target_customer: z.object({
+    ideal_customer_profile: z.string().trim().max(1500).default(''),
+    target_locations: z.array(z.string()).default([]),
+    disqualified_profiles: z.string().trim().max(1500).default(''),
+  }),
+  business_rules_and_restrictions: z.object({
+    qualification_rules: z.array(z.string()).default([]),
+    ai_restrictions: z.array(z.string()).default([]),
+    handover_triggers: z.array(z.string()).default([]),
+  }),
+  required_integrations: z.object({
+    whatsapp: z.boolean().default(true),
+    meta_ads: z.boolean().default(true),
+    calendar_provider: z.string().default('Calendly / Google Calendar'),
+    booking_url: z.string().default(''),
+    crm_provider: z.string().default('HubSpot / Google Sheets'),
+  }),
+  client_approved: z.boolean().default(false),
+})
+export type BusinessDnaInput = z.infer<typeof businessDnaSchema>
+
+// Campaign Management Contract (Inbound & Outbound)
+export const campaignCreateSchema = z.object({
+  name: z.string().trim().min(2).max(160),
+  objective: z.string().trim().max(500).default(''),
+  direction: z.enum(['inbound', 'outbound']),
+  channel: z.enum(['web_form', 'web_chat', 'whatsapp', 'instagram', 'messenger', 'meta_lead_ads', 'email', 'multi']).default('whatsapp'),
+  funnel_id: z.string().optional(),
+  message_template: z.string().trim().max(2000).default(''),
+  ai_instructions: z.string().trim().max(4000).default(''),
+  audience_filter: z.record(z.string(), z.unknown()).default({}),
+  client_approved: z.boolean().default(false),
+})
+export type CampaignCreateInput = z.infer<typeof campaignCreateSchema>
+
+// Anonymous Website Visitor Tracking Contract
+export const visitorEventSchema = z.object({
+  workspace_slug: z.string().trim().min(2).max(100),
+  session_key: z.string().trim().min(4).max(160),
+  event_type: z.enum(['page_view', 'service_view', 'form_start', 'chat_open', 'cta_click']).default('page_view'),
+  page_url: z.string().max(1000).optional(),
+  referrer_url: z.string().max(1000).optional(),
+  utm_source: z.string().max(120).optional(),
+  utm_medium: z.string().max(120).optional(),
+  utm_campaign: z.string().max(120).optional(),
+  consent_granted: z.boolean().default(false),
+  metadata: z.record(z.string(), z.unknown()).default({}),
+})
+export type VisitorEventInput = z.infer<typeof visitorEventSchema>
+
+// Follow-Up Task & Human Handover Contract
+export const followUpTaskCreateSchema = z.object({
+  lead_id: z.string(),
+  appointment_id: z.string().optional(),
+  assigned_agent_id: z.string().optional(),
+  task_type: z.enum(['handover', 'manual_booking_confirm', 'callback', 'follow_up']).default('follow_up'),
+  title: z.string().trim().min(2).max(200),
+  description: z.string().trim().max(2000).default(''),
+  priority: z.enum(['low', 'medium', 'high', 'urgent']).default('medium'),
+  due_at: z.string().optional(),
+})
+export type FollowUpTaskCreateInput = z.infer<typeof followUpTaskCreateSchema>
+
+export const followUpTaskOutcomeSchema = z.object({
+  status: z.enum(['open', 'in_progress', 'completed', 'cancelled']),
+  outcome: z.enum(['contacted', 'interested', 'appointment_scheduled', 'not_interested', 'follow_up_required', 'unreachable']).optional(),
+  outcome_notes: z.string().max(2000).optional(),
+})
+export type FollowUpTaskOutcomeInput = z.infer<typeof followUpTaskOutcomeSchema>
+
+

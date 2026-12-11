@@ -1,475 +1,507 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import {
-  Sparkles, MessageSquare, CheckCircle2,
-  Clock, Check, X, Play, Calendar, Zap, UserCheck,
-  Smartphone, SlidersHorizontal, Building2, FileText,
-  ShieldCheck, AlertCircle, RefreshCw
+  Globe, Zap, Search, Calendar, MessageSquare, CheckCircle2,
+  UserCheck, RefreshCw, ZoomIn, ZoomOut, Maximize2, ArrowRight,
+  SlidersHorizontal, Activity
 } from 'lucide-react'
+import { api } from '../App'
 
-export type JourneyStage = {
+type CampaignItem = {
   id: string
-  number: number
-  title: string
-  subtitle: string
-  badge: string
-  badgeColor: 'blue' | 'green' | 'purple' | 'amber'
-  icon: typeof Sparkles
-  sla: string
-  metrics: { volume: string; rate: string; avgSpeed: string }
-  businessSummary: string
-  businessRules: string[]
-  sampleMessage?: {
-    sender: string
-    channel: string
-    text: string
-  }
-  vipOutcome: string
-  subThresholdOutcome?: string
+  name: string
+  direction: 'inbound' | 'outbound'
+  channel: string
+  status: string
+  approval_status?: string
+  enrolled_count?: number
+  objective?: string
 }
 
-export function ClientWorkflowJourney({ onRequestChange }: { onRequestChange?: () => void }) {
-  const [selectedStage, setSelectedStage] = useState<JourneyStage | null>(null)
-  const [simulatingScenario, setSimulatingScenario] = useState<'vip' | 'rental' | null>(null)
-  const [simulationStep, setSimulationStep] = useState<number>(0)
-  const [simulationLog, setSimulationLog] = useState<string | null>(null)
+type LeadItem = {
+  id: string
+  name: string
+  email?: string
+  phone?: string
+  stage?: string
+  status?: string
+  source?: string
+  recovery_score?: number
+  human_handover_state?: string
+  crm_sync_status?: string
+  created_at?: string
+}
 
-  const stages: JourneyStage[] = [
-    {
-      id: 'stage-intake',
-      number: 1,
-      title: 'Multi-Channel Lead Capture',
-      subtitle: 'Captures and syncs inbound buyers across all your marketing channels',
-      badge: 'Always On • Real-Time Sync',
-      badgeColor: 'blue',
-      icon: Smartphone,
-      sla: 'Instant (< 0.1s)',
-      metrics: { volume: '42 Enquiries', rate: '100% Ingested', avgSpeed: '45ms' },
-      businessSummary:
-        'Every prospect who submits your luxury villa landing page, sends an Instagram DM, or scans a property signboard QR code is instantly synchronized into your private Prestige Realty workspace with zero manual data entry.',
-      businessRules: [
-        'Supported: Instagram Ads, Meta Lead Forms, Web Capture, WhatsApp Cloud',
-        'Automatic deduplication against existing clients and leads',
-        'TCPA & GDPR affirmative consent verification enforced before messaging',
-        'Instant timestamping & acquisition source attribution'
-      ],
-      sampleMessage: {
-        sender: 'Inbound Prospect (Marcus Vance)',
-        channel: 'Instagram Ad / Villa Landing Page',
-        text: 'Inquired about 4-Bed Waterfront Villa: "Pre-approved $3.5M cash budget, looking to close within 30 days. Need private tour."'
-      },
-      vipOutcome: 'Captured with verified email, phone number, and acquisition source.'
-    },
-    {
-      id: 'stage-greeting',
-      number: 2,
-      title: 'Instant 24/7 Concierge Outreach',
-      subtitle: 'Sends verified luxury broker greeting to engage buyers within seconds',
-      badge: 'Speed-to-Lead Guarantee',
-      badgeColor: 'green',
-      icon: Zap,
-      sla: 'Under 15 Seconds',
-      metrics: { volume: '42 Contacted', rate: '99.4% Delivery', avgSpeed: '12s' },
-      businessSummary:
-        'Speed is everything in high-ticket real estate. Your AI Concierge reaches out via verified WhatsApp within seconds of form submission, greeting the prospect in Prestige Luxury Realty’s signature executive voice while their buying intent is at its peak.',
-      businessRules: [
-        'Personalized greeting using the prospect’s first name and requested property',
-        'Tone: Ultra-luxury, discreet, professional South Florida estate broker',
-        '24/7 coverage: responds instantly even on weekends and late evenings',
-        'Prompts buyer for criteria clarification: target closing date & financing status'
-      ],
-      sampleMessage: {
-        sender: 'Prestige AI Broker Concierge',
-        channel: 'WhatsApp Business (Verified)',
-        text: 'Hi Marcus, thank you for inquiring about our Biscayne Bay Waterfront Villa collection! I have confirmed your request. Our private listings currently range from $3.2M to $8.5M. Are you looking to purchase with cash or pre-approved financing?'
-      },
-      vipOutcome: 'Immediate contact established; buyer is actively engaged in conversation.'
-    },
-    {
-      id: 'stage-qualification',
-      number: 3,
-      title: 'AI Qualification & Criteria Check',
-      subtitle: 'Filters serious high-net-worth buyers from casual browsers and rentals',
-      badge: 'AI Brain (GPT-4o)',
-      badgeColor: 'purple',
-      icon: Sparkles,
-      sla: 'Under 2 Seconds',
-      metrics: { volume: '42 Screened', rate: '88% Qualified', avgSpeed: '1.4s' },
-      businessSummary:
-        'The AI Brain cross-references the conversation against Prestige Luxury Realty’s custom qualification criteria. It verifies purchase readiness, investment budget, and closing timeline so your brokers only spend time on high-margin opportunities.',
-      businessRules: [
-        'Minimum Purchase Budget: $1,000,000 (disqualifies sub-$1M inquiries from sales desk)',
-        'Proof of Funds / Financing: Pre-approved letter or verified liquid cash',
-        'Purchase Horizon: Ready to inspect and close within 30 to 60 days',
-        'Strict Protection: Casual renters under $5k/mo are gracefully redirected to the leasing desk'
-      ],
-      sampleMessage: {
-        sender: 'AI Lead Evaluation Report',
-        channel: 'Internal Qualification Scorecard',
-        text: 'Marcus Vance evaluated: Budget $3.5M (PASS), Horizon 30 days (PASS), Intent Purchase (PASS). Overall Score: 95/100 (HIGH-VALUE BUYER).'
-      },
-      vipOutcome: 'Promoted to VIP Qualified Lead with high priority alert dispatched to Senior Broker.',
-      subThresholdOutcome: 'Politely provided general market report without scheduling agent time.'
-    },
-    {
-      id: 'stage-booking',
-      number: 4,
-      title: 'VIP Tour Booking & Broker Handoff',
-      subtitle: 'Schedules private showing on your calendar and delivers property dossier',
-      badge: 'Automated Booking',
-      badgeColor: 'amber',
-      icon: Calendar,
-      sla: 'Under 1 Minute',
-      metrics: { volume: '18 VIP Tours', rate: '42.8% Conversion', avgSpeed: '28s' },
-      businessSummary:
-        'Once qualified, the AI seamlessly offers your custom booking calendar, schedules the private chauffeur walkthrough, delivers the listing brochure PDF, and alerts your lead broker with full dossier notes.',
-      businessRules: [
-        'Sends verified Calendly VIP Walkthrough calendar link',
-        'Dispatches exclusive property dossier and gate access info via WhatsApp',
-        'Direct SMS / Email notification sent to Broker with full buyer profile',
-        'Syncs scheduled walkthrough with Google / Outlook calendar'
-      ],
-      sampleMessage: {
-        sender: 'Prestige AI Broker Concierge',
-        channel: 'WhatsApp Business',
-        text: 'Splendid! I have reserved Thursday at 11:00 AM for your private walkthrough of the Biscayne Villa. Our senior broker Christian Sterling will host you. I’ve sent the private gate code and PDF dossier to your email.'
-      },
-      vipOutcome: 'Walkthrough confirmed on broker calendar with full prospect dossier.'
-    }
-  ]
+type AppointmentItem = {
+  id: string
+  lead_id: string
+  lead_name?: string
+  status: string
+  scheduled_at?: string
+  start_time?: string
+  booking_mode?: string
+}
 
-  const runSimulation = (scenario: 'vip' | 'rental') => {
-    setSimulatingScenario(scenario)
-    setSimulationStep(1)
-    setSimulationLog(null)
+type TaskItem = {
+  id: string
+  lead_id: string
+  title?: string
+  status?: string
+  due_at?: string
+}
 
-    setTimeout(() => {
-      setSimulationStep(2)
-    }, 900)
+type WorkflowNodeId =
+  | 'capture'
+  | 'instant_response'
+  | 'qualification'
+  | 'booking'
+  | 'followup'
+  | 'recovery'
+  | 'handoff'
 
-    setTimeout(() => {
-      setSimulationStep(3)
-    }, 1800)
+type WorkflowNode = {
+  id: WorkflowNodeId
+  step: string
+  title: string
+  subtitle: string
+  category: string
+  status: 'Active' | 'Idle'
+  count: number
+  metricLabel: string
+  icon: typeof Globe
+  accent: string
+  targetTab: 'funnels' | 'conversations' | 'leads' | 'appointments' | 'recovery' | 'campaigns' | 'business_profile'
+  actionLabel: string
+  details: string
+  bullets: string[]
+}
 
-    setTimeout(() => {
-      setSimulationStep(4)
-      if (scenario === 'vip') {
-        setSimulationLog(
-          '✅ VIP Buyer Simulation Complete: Marcus Vance ($3.5M Budget) successfully qualified! WhatsApp tour scheduled for Thursday 11:00 AM with Senior Broker Christian Sterling. Calendar invite and PDF brochure sent.'
-        )
-      } else {
-        setSimulationLog(
-          'ℹ️ Courtesy Flow Simulation Complete: Elena Rostova ($1,200/mo rental) recognized as below $1M purchase threshold. Politely sent self-serve rental directory link. Broker schedule protected.'
-        )
-      }
-    }, 2800)
+export function ClientWorkflowJourney({
+  onRequestChange,
+  onNavigateTab,
+}: {
+  onRequestChange?: () => void
+  onNavigateTab?: (tab: 'funnels' | 'conversations' | 'leads' | 'appointments' | 'recovery' | 'campaigns' | 'business_profile') => void
+}) {
+  const [selectedCampaignId, setSelectedCampaignId] = useState<string>('all')
+  const [selectedNodeId, setSelectedNodeId] = useState<WorkflowNodeId>('capture')
+  const [zoom, setZoom] = useState<number>(100)
+
+  const entitlementsQuery = useQuery({
+    queryKey: ['wf-entitlements'],
+    queryFn: () => api<{ code: string; name: string }>('/workspace/entitlements'),
+  })
+
+  const dnaQuery = useQuery({
+    queryKey: ['wf-business-dna'],
+    queryFn: () =>
+      api<{
+        status?: string
+        dna?: {
+          business_profile?: { business_name?: string; industry?: string }
+          business_rules_and_restrictions?: { qualification_rules?: string[] }
+        }
+      }>('/business-dna'),
+  })
+
+  const campaignsQuery = useQuery({
+    queryKey: ['wf-campaigns'],
+    queryFn: () => api<CampaignItem[]>('/campaigns'),
+  })
+
+  const funnelsQuery = useQuery({
+    queryKey: ['wf-funnels'],
+    queryFn: () => api<Array<{ id: string; name: string; status: string }>>('/funnels'),
+  })
+
+  const leadsQuery = useQuery({
+    queryKey: ['wf-leads'],
+    queryFn: () => api<LeadItem[]>('/leads'),
+  })
+
+  const appointmentsQuery = useQuery({
+    queryKey: ['wf-appointments'],
+    queryFn: () => api<AppointmentItem[]>('/appointments'),
+  })
+
+  const tasksQuery = useQuery({
+    queryKey: ['wf-tasks'],
+    queryFn: () => api<TaskItem[]>('/tasks'),
+  })
+
+  const campaigns = campaignsQuery.data ?? []
+  const selectedCampaign = campaigns.find(c => c.id === selectedCampaignId) ?? null
+  const allLeads = leadsQuery.data ?? []
+  const allAppointments = appointmentsQuery.data ?? []
+  const allTasks = tasksQuery.data ?? []
+  const publishedFunnels = (funnelsQuery.data ?? []).filter(f => f.status === 'published')
+
+  const refreshAll = () => {
+    void Promise.all([
+      campaignsQuery.refetch(),
+      funnelsQuery.refetch(),
+      leadsQuery.refetch(),
+      appointmentsQuery.refetch(),
+      tasksQuery.refetch(),
+      dnaQuery.refetch(),
+    ])
   }
 
-  const resetSimulation = () => {
-    setSimulatingScenario(null)
-    setSimulationStep(0)
-    setSimulationLog(null)
+  const businessName = dnaQuery.data?.dna?.business_profile?.business_name || 'Client Workspace'
+  const packageCode = (entitlementsQuery.data?.code ?? 'growth').toUpperCase()
+  const packageName = entitlementsQuery.data?.name ?? 'Growth'
+
+  // Filter metrics when a specific campaign is chosen
+  const scopedLeads = useMemo(() => {
+    if (!selectedCampaign) return allLeads
+    const ch = (selectedCampaign.channel || '').toLowerCase()
+    const matched = allLeads.filter(l => (l.source || '').toLowerCase().includes(ch))
+    return matched.length > 0 ? matched : allLeads
+  }, [allLeads, selectedCampaign])
+
+  const scopedLeadIds = useMemo(() => new Set(scopedLeads.map(l => l.id)), [scopedLeads])
+
+  const scopedAppointments = useMemo(
+    () => (selectedCampaign ? allAppointments.filter(a => scopedLeadIds.has(a.lead_id)) : allAppointments),
+    [allAppointments, selectedCampaign, scopedLeadIds]
+  )
+
+  const scopedTasks = useMemo(
+    () => (selectedCampaign ? allTasks.filter(t => scopedLeadIds.has(t.lead_id)) : allTasks),
+    [allTasks, selectedCampaign, scopedLeadIds]
+  )
+
+  const nodes: Record<WorkflowNodeId, WorkflowNode> = useMemo(() => {
+    const capturedCount = selectedCampaign
+      ? Math.max(selectedCampaign.enrolled_count ?? 0, scopedLeads.length)
+      : scopedLeads.length
+    const contactedCount = scopedLeads.filter(l => l.stage && l.stage !== 'NEW').length
+    const qualifiedCount = scopedLeads.filter(
+      l =>
+        l.status === 'qualified' ||
+        l.stage === 'QUALIFIED' ||
+        l.stage === 'APPOINTMENT_BOOKED' ||
+        l.stage === 'VISITED' ||
+        l.stage === 'WON' ||
+        Number(l.recovery_score ?? 0) >= 70
+    ).length
+    const bookingCount = scopedAppointments.length
+    const pendingFollowups = scopedTasks.filter(t => t.status !== 'completed').length
+    const recoveryCount = scopedAppointments.filter(
+      a => a.status === 'missed' || a.status === 'no_show' || a.status === 'rescheduled'
+    ).length
+    const handoffCount = scopedLeads.filter(
+      l => l.human_handover_state === 'waiting_human' || l.crm_sync_status === 'synced' || l.stage === 'WON'
+    ).length
+
+    const hasActiveIntake = publishedFunnels.length > 0 || campaigns.some(c => c.status === 'active') || capturedCount > 0
+    const dnaApproved = dnaQuery.data?.status === 'approved'
+    const qualRules = dnaQuery.data?.dna?.business_rules_and_restrictions?.qualification_rules ?? []
+
+    return {
+      capture: {
+        id: 'capture',
+        step: 'STEP 01',
+        title: selectedCampaign ? `${selectedCampaign.channel.toUpperCase()} Intake` : 'Multi-Channel Capture',
+        subtitle: selectedCampaign ? `${selectedCampaign.direction} campaign intake` : 'Web Forms, WhatsApp & Ads',
+        category: 'Capture',
+        status: hasActiveIntake ? 'Active' : 'Idle',
+        count: capturedCount,
+        metricLabel: `${capturedCount} Captured`,
+        icon: Globe,
+        accent: '#7c3aed',
+        targetTab: selectedCampaign ? 'campaigns' : 'funnels',
+        actionLabel: selectedCampaign ? 'Open Campaigns' : 'Manage Funnels',
+        details: selectedCampaign
+          ? `Live intake for "${selectedCampaign.name}" (${selectedCampaign.direction} via ${selectedCampaign.channel}).`
+          : `${publishedFunnels.length} published funnel(s) and ${campaigns.filter(c => c.status === 'active').length} active campaign(s) feeding leads into your workspace.`,
+        bullets: [
+          `Published Funnels: ${publishedFunnels.length}`,
+          `Active Campaigns: ${campaigns.filter(c => c.status === 'active').length} of ${campaigns.length}`,
+          `Total Leads Captured: ${capturedCount}`,
+        ],
+      },
+      instant_response: {
+        id: 'instant_response',
+        step: 'STEP 02',
+        title: 'AI Instant Response',
+        subtitle: 'Business DNA Concierge',
+        category: 'Engage',
+        status: contactedCount > 0 || dnaApproved ? 'Active' : 'Idle',
+        count: contactedCount,
+        metricLabel: `${contactedCount} Engaged`,
+        icon: Zap,
+        accent: '#f59e0b',
+        targetTab: 'conversations',
+        actionLabel: 'Open Conversations',
+        details: dnaApproved
+          ? 'Approved Business DNA is live and powering AI replies across connected messaging channels.'
+          : 'Approve your Business DNA profile so AI responses use your verified services, pricing, and policies.',
+        bullets: [
+          `Business DNA Status: ${dnaQuery.data?.status ?? 'draft'}`,
+          `Leads Contacted: ${contactedCount}`,
+          `Channel: ${selectedCampaign?.channel ?? 'Multi-Channel (Web / WhatsApp / Email)'}`,
+        ],
+      },
+      qualification: {
+        id: 'qualification',
+        step: 'STEP 03',
+        title: 'Lead Qualification',
+        subtitle: 'AI Scoring & Intent Filter',
+        category: 'AI Agent',
+        status: qualifiedCount > 0 || qualRules.length > 0 ? 'Active' : 'Idle',
+        count: qualifiedCount,
+        metricLabel: `${qualifiedCount} Qualified`,
+        icon: Search,
+        accent: '#3b82f6',
+        targetTab: 'leads',
+        actionLabel: 'Inspect Leads & Scores',
+        details: `Evaluates each enquiry against ${qualRules.length} Business DNA qualification rule(s) with evidence-backed AI scoring.`,
+        bullets: [
+          `Qualification Rules Configured: ${qualRules.length}`,
+          `Qualified Leads (Score >= 70): ${qualifiedCount}`,
+          `Total Screened: ${scopedLeads.length}`,
+        ],
+      },
+      booking: {
+        id: 'booking',
+        step: 'STEP 05',
+        title: 'Appointment Booking',
+        subtitle: 'Calendar & Mode B Requests',
+        category: 'Booking',
+        status: bookingCount > 0 ? 'Active' : 'Idle',
+        count: bookingCount,
+        metricLabel: `${bookingCount} Bookings`,
+        icon: Calendar,
+        accent: '#10b981',
+        targetTab: 'appointments',
+        actionLabel: 'Open Bookings',
+        details: 'Qualified prospects move to confirmed calendar bookings (Mode A) or manual confirmation requests (Mode B).',
+        bullets: [
+          `Confirmed Bookings: ${scopedAppointments.filter(a => a.status === 'confirmed' || a.status === 'scheduled').length}`,
+          `Pending Manual Confirmation: ${scopedAppointments.filter(a => a.status === 'pending').length}`,
+          `Visited / Attended: ${scopedAppointments.filter(a => a.status === 'visited' || a.status === 'attended').length}`,
+        ],
+      },
+      followup: {
+        id: 'followup',
+        step: 'STEP 04',
+        title: 'Personalised Follow-up',
+        subtitle: 'Automated Nurture Cadence',
+        category: 'Nurture',
+        status: pendingFollowups > 0 ? 'Active' : 'Idle',
+        count: pendingFollowups,
+        metricLabel: `${pendingFollowups} Scheduled`,
+        icon: MessageSquare,
+        accent: '#8b5cf6',
+        targetTab: 'recovery',
+        actionLabel: 'Open Follow-ups',
+        details: 'Prospects who have not yet booked enter consent-checked follow-up tasks with quiet hours and frequency caps.',
+        bullets: [
+          `Open Follow-up Tasks: ${pendingFollowups}`,
+          `Completed Tasks: ${scopedTasks.filter(t => t.status === 'completed').length}`,
+          `Safeguards: Consent, Opt-out & Quiet Hours Enforced`,
+        ],
+      },
+      recovery: {
+        id: 'recovery',
+        step: 'STEP 06',
+        title: 'AI No-Show Recovery',
+        subtitle: 'Missed Visit Re-engagement',
+        category: 'Recovery',
+        status: recoveryCount > 0 ? 'Active' : 'Idle',
+        count: recoveryCount,
+        metricLabel: `${recoveryCount} In Recovery`,
+        icon: CheckCircle2,
+        accent: '#6366f1',
+        targetTab: 'recovery',
+        actionLabel: 'Open Recovery',
+        details: 'Automatically detects missed appointments and launches empathetic rescheduling outreach.',
+        bullets: [
+          `Missed / No-Show: ${scopedAppointments.filter(a => a.status === 'missed' || a.status === 'no_show').length}`,
+          `Rescheduled: ${scopedAppointments.filter(a => a.status === 'rescheduled').length}`,
+          `Engine: No-Show Recovery Agent`,
+        ],
+      },
+      handoff: {
+        id: 'handoff',
+        step: 'STEP 07',
+        title: 'Dashboard & Rep Handoff',
+        subtitle: 'Human Takeover & CRM Sync',
+        category: 'Handoff',
+        status: handoffCount > 0 ? 'Active' : 'Idle',
+        count: handoffCount,
+        metricLabel: `${handoffCount} Handovers`,
+        icon: UserCheck,
+        accent: '#0f766e',
+        targetTab: 'leads',
+        actionLabel: 'View Sales Queue',
+        details: 'Pauses AI when human takeover is triggered, alerts your sales team, and syncs canonical lead data.',
+        bullets: [
+          `Waiting Human Takeover: ${scopedLeads.filter(l => l.human_handover_state === 'waiting_human').length}`,
+          `CRM Synced Leads: ${scopedLeads.filter(l => l.crm_sync_status === 'synced').length}`,
+          `Won Deals: ${scopedLeads.filter(l => l.stage === 'WON').length}`,
+        ],
+      },
+    }
+  }, [selectedCampaign, scopedLeads, scopedAppointments, scopedTasks, publishedFunnels, campaigns, dnaQuery.data])
+
+  const activeNode = nodes[selectedNodeId]
+  const ActiveIcon = activeNode.icon
+
+  const renderNodeCard = (node: WorkflowNode) => {
+    const Icon = node.icon
+    const isSelected = selectedNodeId === node.id
+    return (
+      <button
+        key={node.id}
+        type="button"
+        onClick={() => setSelectedNodeId(node.id)}
+        className={`wf-node-card ${isSelected ? 'selected' : ''} ${node.status === 'Active' ? 'is-active' : ''}`}
+      >
+        <div className="wf-node-top">
+          <div className="wf-node-icon" style={{ background: `${node.accent}18`, color: node.accent }}>
+            <Icon size={16} />
+          </div>
+          <div className="wf-node-titles">
+            <span className="wf-node-step">{node.step}</span>
+            <strong>{node.title}</strong>
+            <small>{node.subtitle}</small>
+          </div>
+        </div>
+        <div className="wf-node-footer">
+          <span className="wf-node-cat">{node.category}</span>
+          <span className={`wf-node-status ${node.status === 'Active' ? 'active' : 'idle'}`}>
+            <span className="wf-status-dot" />
+            {node.status} · {node.count}
+          </span>
+        </div>
+      </button>
+    )
   }
 
   return (
-    <div className="client-journey-wrapper">
-      {/* Executive Header */}
-      <div className="client-journey-header">
-        <div className="journey-title-block">
-          <div className="journey-status-pill">
-            <span className="live-pulse-dot" />
-            <span>FULLY MANAGED AI LEAD PIPELINE</span>
-          </div>
-          <h2>Prestige Luxury Realty — Autonomous Lead Journey</h2>
-          <p>
-            Spectator overview of how Buildicy AI captures, qualifies, and schedules VIP buyers on autopilot for your brokerage.
-          </p>
+    <div className="wf-live-shell">
+      {/* Top Toolbar */}
+      <div className="wf-toolbar">
+        <div className="wf-toolbar-left">
+          <span className="live-pulse-dot" />
+          <strong className="wf-filename">{businessName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}_live_flow</strong>
+          <span className="wf-pkg-pill">{packageName.toUpperCase()} · {packageCode}</span>
+          {selectedCampaign && (
+            <span className="wf-camp-pill">
+              <Activity size={12} /> {selectedCampaign.name} ({selectedCampaign.status})
+            </span>
+          )}
         </div>
 
-        <div className="journey-header-actions">
-          <div className="simulation-dropdown-wrap">
-            <button
-              type="button"
-              className="secondary-button simulation-trigger-btn"
-              onClick={() => runSimulation(simulatingScenario === 'vip' ? 'rental' : 'vip')}
-              disabled={simulationStep > 0 && simulationStep < 4}
-            >
-              <Play size={13} />
-              {simulatingScenario && simulationStep < 4
-                ? `Running Step ${simulationStep} of 4...`
-                : 'Simulate Lead Journey'}
+        <div className="wf-toolbar-right">
+          <select
+            aria-label="Filter workflow by campaign"
+            className="wf-campaign-select"
+            value={selectedCampaignId}
+            onChange={e => setSelectedCampaignId(e.target.value)}
+          >
+            <option value="all">All Workspace Campaigns ({campaigns.length})</option>
+            {campaigns.map(c => (
+              <option key={c.id} value={c.id}>
+                {c.name} [{c.direction} · {c.status}]
+              </option>
+            ))}
+          </select>
+
+          <button type="button" className="wf-tool-btn" onClick={refreshAll} title="Refresh live counts">
+            <RefreshCw size={14} />
+          </button>
+
+          <div className="wf-zoom-group">
+            <button type="button" className="wf-tool-btn" onClick={() => setZoom(z => Math.max(75, z - 10))} title="Zoom out">
+              <ZoomOut size={13} />
+            </button>
+            <span>{zoom}%</span>
+            <button type="button" className="wf-tool-btn" onClick={() => setZoom(z => Math.min(120, z + 10))} title="Zoom in">
+              <ZoomIn size={13} />
+            </button>
+            <button type="button" className="wf-tool-btn" onClick={() => setZoom(100)} title="Fit">
+              <Maximize2 size={13} /> Fit
             </button>
           </div>
 
           {onRequestChange && (
-            <button type="button" className="primary-button" onClick={onRequestChange}>
-              <SlidersHorizontal size={13} />
-              Request Agency Change ➔
+            <button type="button" className="site-btn-primary" onClick={onRequestChange} style={{ padding: '6px 12px', fontSize: '12px' }}>
+              <SlidersHorizontal size={13} /> Request Change
             </button>
           )}
         </div>
       </div>
 
-      {/* Interactive Simulation Banner */}
-      {simulatingScenario && (
-        <div className="simulation-banner">
-          <div className="simulation-banner-top">
-            <div className="sim-badge">
-              <RefreshCw size={13} className={simulationStep < 4 ? 'spin-icon' : ''} />
-              <span>
-                {simulatingScenario === 'vip'
-                  ? 'Testing Scenario A: $3.5M Cash Luxury Buyer (Marcus Vance)'
-                  : 'Testing Scenario B: $1,200/mo Rental Inquiry (Elena Rostova)'}
-              </span>
-            </div>
-            <div className="sim-switcher">
-              <button
-                type="button"
-                className={`sim-switch-btn ${simulatingScenario === 'vip' ? 'active' : ''}`}
-                onClick={() => runSimulation('vip')}
-                disabled={simulationStep > 0 && simulationStep < 4}
-              >
-                Test High-Value Buyer ($3.5M)
-              </button>
-              <button
-                type="button"
-                className={`sim-switch-btn ${simulatingScenario === 'rental' ? 'active' : ''}`}
-                onClick={() => runSimulation('rental')}
-                disabled={simulationStep > 0 && simulationStep < 4}
-              >
-                Test Sub-Threshold Rental
-              </button>
-              <button type="button" className="sim-close-btn" onClick={resetSimulation}>
-                <X size={14} />
-              </button>
-            </div>
+      {/* Dotted Live Node Canvas */}
+      <div className="wf-canvas-viewport">
+        <div className="wf-graph-row" style={{ transform: `scale(${zoom / 100})`, transformOrigin: 'center center' }}>
+          {renderNodeCard(nodes.capture)}
+          <div className={`wf-connector ${nodes.capture.status === 'Active' ? 'lit' : ''}`} />
+
+          {renderNodeCard(nodes.instant_response)}
+          <div className={`wf-connector ${nodes.instant_response.status === 'Active' ? 'lit' : ''}`} />
+
+          {renderNodeCard(nodes.qualification)}
+
+          {/* Split Branch */}
+          <div className="wf-branch-split">
+            <div className="wf-branch-line top" />
+            <div className="wf-branch-line bottom" />
           </div>
 
-          {simulationLog && (
-            <div className={`sim-result-toast ${simulatingScenario === 'vip' ? 'success' : 'info'}`}>
-              {simulatingScenario === 'vip' ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}
-              <span>{simulationLog}</span>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Customer Journey Stepper Grid */}
-      <div className="journey-canvas">
-        <div className="journey-stages-grid">
-          {stages.map((stage) => {
-            const isSimActive = simulationStep === stage.number
-            const isSimDone = simulationStep > stage.number
-            const IconComponent = stage.icon
-
-            return (
-              <div
-                key={stage.id}
-                className={`journey-stage-card ${isSimActive ? 'sim-active' : ''} ${isSimDone ? 'sim-done' : ''}`}
-                onClick={() => setSelectedStage(stage)}
-              >
-                <div className="stage-top-meta">
-                  <span className="stage-step-num">STAGE 0{stage.number}</span>
-                  <span className={`stage-badge-pill ${stage.badgeColor}`}>{stage.badge}</span>
-                </div>
-
-                <div className="stage-icon-row">
-                  <div className={`stage-icon-box ${stage.badgeColor}`}>
-                    <IconComponent size={18} />
-                  </div>
-                  <div className="stage-heading-text">
-                    <h4>{stage.title}</h4>
-                    <span className="stage-sla-tag">
-                      <Clock size={11} /> SLA: {stage.sla}
-                    </span>
-                  </div>
-                </div>
-
-                <p className="stage-desc-preview">{stage.subtitle}</p>
-
-                <div className="stage-kpi-row">
-                  <div className="stage-kpi-cell">
-                    <small>Throughput</small>
-                    <strong>{stage.metrics.volume}</strong>
-                  </div>
-                  <div className="stage-kpi-cell">
-                    <small>Efficiency</small>
-                    <strong>{stage.metrics.rate}</strong>
-                  </div>
-                  <div className="stage-kpi-cell">
-                    <small>Response</small>
-                    <strong>{stage.metrics.avgSpeed}</strong>
-                  </div>
-                </div>
-
-                <div className="stage-card-footer">
-                  <span className="inspect-link">
-                    View Business Rules & Script ➔
-                  </span>
-                  {isSimActive && <span className="sim-pulse-indicator">Processing...</span>}
-                  {isSimDone && (
-                    <span className="sim-completed-check">
-                      <Check size={12} /> Passed
-                    </span>
-                  )}
-                </div>
-              </div>
-            )
-          })}
-        </div>
-
-        {/* Client Executive Summary Bar */}
-        <div className="journey-guarantee-strip">
-          <div className="guarantee-item">
-            <ShieldCheck size={16} className="text-emerald" />
-            <div>
-              <strong>100% White-Glove DFY Management</strong>
-              <span>Rules, integrations, and AI prompts are maintained 24/7 by Buildicy Agency.</span>
-            </div>
+          <div className="wf-branch-stack">
+            {renderNodeCard(nodes.booking)}
+            {renderNodeCard(nodes.followup)}
           </div>
-          <div className="guarantee-item">
-            <Clock size={16} className="text-indigo" />
-            <div>
-              <strong>Under 15s Speed-To-Lead SLA</strong>
-              <span>Guarantees your luxury leads never cool down or look elsewhere.</span>
-            </div>
+
+          {/* Merge Branch */}
+          <div className="wf-branch-merge">
+            <div className="wf-branch-line top" />
+            <div className="wf-branch-line bottom" />
           </div>
-          <div className="guarantee-item">
-            <UserCheck size={16} className="text-purple" />
-            <div>
-              <strong>Broker Time Protection</strong>
-              <span>Only pre-screened buyers with verified $1M+ budgets reach your agents.</span>
-            </div>
-          </div>
+
+          {renderNodeCard(nodes.recovery)}
+          <div className={`wf-connector ${nodes.recovery.status === 'Active' ? 'lit' : ''}`} />
+
+          {renderNodeCard(nodes.handoff)}
         </div>
       </div>
 
-      {/* Stage Detail Drawer / Modal for the Client */}
-      {selectedStage && (
-        <div
-          className="modal-backdrop"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setSelectedStage(null)
-          }}
-        >
-          <section className="modal journey-detail-modal" role="dialog" aria-modal="true">
-            <div className="modal-heading">
-              <div className="modal-title-with-badge">
-                <span className={`stage-icon-box ${selectedStage.badgeColor}`}>
-                  <selectedStage.icon size={20} />
-                </span>
-                <div>
-                  <span className="stage-step-tag">STAGE 0{selectedStage.number} • {selectedStage.badge}</span>
-                  <h2>{selectedStage.title}</h2>
-                </div>
-              </div>
-              <button className="icon-btn" onClick={() => setSelectedStage(null)}>
-                <X size={18} />
-              </button>
-            </div>
-
-            <p className="modal-lead-summary">{selectedStage.businessSummary}</p>
-
-            {/* Performance KPIs */}
-            <div className="journey-modal-stats">
-              <div className="jm-stat">
-                <small>Monthly Volume</small>
-                <strong>{selectedStage.metrics.volume}</strong>
-              </div>
-              <div className="jm-stat">
-                <small>Average Speed</small>
-                <strong>{selectedStage.metrics.avgSpeed}</strong>
-              </div>
-              <div className="jm-stat">
-                <small>Success Rate</small>
-                <strong>{selectedStage.metrics.rate}</strong>
-              </div>
-              <div className="jm-stat">
-                <small>Client SLA</small>
-                <strong>{selectedStage.sla}</strong>
-              </div>
-            </div>
-
-            {/* Active Business Rules */}
-            <div className="modal-section-box">
-              <div className="section-box-header">
-                <FileText size={15} />
-                <strong>Active Brokerage Business Rules</strong>
-              </div>
-              <ul className="business-rules-list">
-                {selectedStage.businessRules.map((rule, idx) => (
-                  <li key={idx}>
-                    <CheckCircle2 size={14} className="text-emerald" />
-                    <span>{rule}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-
-            {/* Sample Message / Output Preview */}
-            {selectedStage.sampleMessage && (
-              <div className="modal-section-box">
-                <div className="section-box-header">
-                  <MessageSquare size={15} />
-                  <strong>Client Communication Preview ({selectedStage.sampleMessage.channel})</strong>
-                </div>
-                <div className="sample-message-bubble">
-                  <div className="sample-msg-head">
-                    <strong>{selectedStage.sampleMessage.sender}</strong>
-                    <span className="sample-msg-tag">{selectedStage.sampleMessage.channel}</span>
-                  </div>
-                  <p className="sample-msg-text">"{selectedStage.sampleMessage.text}"</p>
-                </div>
-              </div>
-            )}
-
-            {/* Smart Branching Outcomes */}
-            <div className="outcomes-grid">
-              <div className="outcome-card vip">
-                <div className="outcome-head">
-                  <CheckCircle2 size={14} />
-                  <strong>VIP Qualified Outcome</strong>
-                </div>
-                <p>{selectedStage.vipOutcome}</p>
-              </div>
-              {selectedStage.subThresholdOutcome && (
-                <div className="outcome-card fallback">
-                  <div className="outcome-head">
-                    <AlertCircle size={14} />
-                    <strong>Sub-Threshold Protection</strong>
-                  </div>
-                  <p>{selectedStage.subThresholdOutcome}</p>
-                </div>
-              )}
-            </div>
-
-            {/* Modal Actions */}
-            <div className="modal-actions" style={{ justifyContent: 'space-between', marginTop: '22px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '11px', color: '#64748b' }}>
-                <Building2 size={14} />
-                <span>Customized for Prestige Luxury Realty</span>
-              </div>
-
-              <div style={{ display: 'flex', gap: '10px' }}>
-                {onRequestChange && (
-                  <button
-                    type="button"
-                    className="secondary-button"
-                    onClick={() => {
-                      setSelectedStage(null)
-                      onRequestChange()
-                    }}
-                  >
-                    Request Rule Adjustment
-                  </button>
-                )}
-                <button type="button" className="primary-button" onClick={() => setSelectedStage(null)}>
-                  Done
-                </button>
-              </div>
-            </div>
-          </section>
+      {/* Selected Node Live Inspector */}
+      <div className="wf-inspector-bar">
+        <div className="wf-inspector-main">
+          <div className="wf-inspector-meta">
+            <span className="wf-inspector-step">{activeNode.step} · {activeNode.category.toUpperCase()}</span>
+            <span className="wf-inspector-chip">{activeNode.metricLabel}</span>
+            <span className="wf-inspector-chip">{activeNode.status}</span>
+          </div>
+          <div className="wf-inspector-title-row">
+            <ActiveIcon size={18} style={{ color: activeNode.accent }} />
+            <h3>{activeNode.title}</h3>
+          </div>
+          <p>{activeNode.details}</p>
+          <div className="wf-inspector-bullets">
+            {activeNode.bullets.map(b => (
+              <span key={b} className="wf-bullet-pill">{b}</span>
+            ))}
+          </div>
         </div>
-      )}
+
+        <div className="wf-inspector-actions">
+          {onNavigateTab && (
+            <button
+              type="button"
+              className="site-btn-primary"
+              onClick={() => onNavigateTab(activeNode.targetTab)}
+            >
+              {activeNode.actionLabel} <ArrowRight size={14} />
+            </button>
+          )}
+        </div>
+      </div>
     </div>
   )
 }

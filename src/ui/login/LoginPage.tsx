@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   ShieldCheck, Command, ArrowRight, Building2, UserCheck,
   Sparkles, Check, KeyRound, AlertCircle, LoaderCircle,
@@ -6,15 +6,25 @@ import {
 } from 'lucide-react'
 
 export function LoginPage({
-  onLoginSuccess
+  onLoginSuccess,
+  onBackToWebsite
 }: {
   onLoginSuccess: (role: 'admin' | 'client', email: string) => void
+  onBackToWebsite?: () => void
 }) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const [errorMessage, setErrorMessage] = useState('')
+  const [apiMode, setApiMode] = useState<'loading' | 'demo' | 'live'>('loading')
+
+  useEffect(() => {
+    fetch('/api/v1/health')
+      .then(r => r.json())
+      .then(j => setApiMode(j?.mode === 'demo' ? 'demo' : 'live'))
+      .catch(() => setApiMode('live'))
+  }, [])
 
   const handleSignIn = async (userEmail: string, userPass: string) => {
     setBusy(true)
@@ -35,30 +45,34 @@ export function LoginPage({
       }
 
       const data = json.data
-      const role = data.role === 'platform_admin' || userEmail.toLowerCase().includes('admin') ? 'admin' : 'client'
+      const role = data.role === 'platform_admin' || data.user?.role === 'platform_admin' ? 'admin' : 'client'
 
       sessionStorage.setItem('buildicy_logged_in', 'true')
       sessionStorage.setItem('buildicy_role', role)
+      localStorage.setItem('buildicy_role', role)
       sessionStorage.setItem('buildicy_user_email', userEmail)
-      if (data.access_token) sessionStorage.setItem('buildicy_access_token', data.access_token)
-      if (data.refresh_token) sessionStorage.setItem('buildicy_refresh_token', data.refresh_token)
-      if (data.workspace_id) sessionStorage.setItem('buildicy_workspace_id', data.workspace_id)
+      if (data.access_token) {
+        sessionStorage.setItem('buildicy_access_token', data.access_token)
+        localStorage.setItem('buildicy_access_token', data.access_token)
+      }
+      if (data.refresh_token) {
+        sessionStorage.setItem('buildicy_refresh_token', data.refresh_token)
+        localStorage.setItem('buildicy_refresh_token', data.refresh_token)
+      }
+      if (data.workspace_id) {
+        sessionStorage.setItem('buildicy_workspace_id', data.workspace_id)
+        localStorage.setItem('buildicy_workspace_id', data.workspace_id)
+      } else {
+        sessionStorage.removeItem('buildicy_workspace_id')
+        localStorage.removeItem('buildicy_workspace_id')
+      }
 
       setNotice(`Authenticated as ${userEmail}. Redirecting to ${role === 'admin' ? 'Agency Back Office' : 'Client Portal'}...`)
       setTimeout(() => {
         onLoginSuccess(role, userEmail)
-      }, 400)
-    } catch {
-      // Fallback for offline demo
-      const isAdm = userEmail.toLowerCase().includes('admin')
-      const role = isAdm ? 'admin' : 'client'
-      sessionStorage.setItem('buildicy_logged_in', 'true')
-      sessionStorage.setItem('buildicy_role', role)
-      sessionStorage.setItem('buildicy_user_email', userEmail)
-      setNotice(`Signed in as ${userEmail}. Entering ${role === 'admin' ? 'Agency Back Office' : 'Client Portal'}...`)
-      setTimeout(() => {
-        onLoginSuccess(role, userEmail)
-      }, 350)
+      }, 300)
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Sign-in failed. Please verify your email and password.')
     } finally {
       setBusy(false)
     }
@@ -83,12 +97,17 @@ export function LoginPage({
         <div className="brand-logo-group">
           <span className="brand-mark-box"><Command size={18} strokeWidth={2.5} /></span>
           <span className="brand-name-text">buildicy</span>
-          <span className="brand-platform-tag">AI Lead Recovery & Booking Platform</span>
+          <span className="brand-platform-tag">AI Growth Systems Platform</span>
         </div>
 
-        <div className="top-nav-status">
+        <div className="top-nav-status" style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
           <span className="status-indicator-dot" />
-          <span>Meta Cloud API & CRM Layer: <strong>Operational</strong></span>
+          <span>AI Engine & Multi-Tenant Layer: <strong>Operational</strong></span>
+          {onBackToWebsite && (
+            <button type="button" className="secondary-button" onClick={onBackToWebsite} style={{ fontSize: '12px', padding: '5px 12px' }}>
+              ← Public Website
+            </button>
+          )}
         </div>
       </header>
 
@@ -161,8 +180,12 @@ export function LoginPage({
           <div className="enterprise-login-card">
             <div className="card-header-block">
               <span className="auth-step-pill">UNIFIED LOGIN GATEWAY</span>
-              <h2>Choose Portal & Sign In</h2>
-              <p>Select your persona for 1-click instant access, or enter your credentials below.</p>
+              <h2>{apiMode === 'demo' ? 'Choose Portal & Sign In' : 'Sign In to Buildicy'}</h2>
+              <p>
+                {apiMode === 'demo'
+                  ? 'Select your persona for 1-click instant access, or enter your credentials below.'
+                  : 'Live Production Mode — enter your Buildicy SuperAdmin or Workspace Owner credentials.'}
+              </p>
             </div>
 
             {notice && (
@@ -179,54 +202,58 @@ export function LoginPage({
               </div>
             )}
 
-            {/* Quick 1-Click Persona Cards */}
-            <div className="persona-selection-grid">
-              {/* Card 1: Agency Back Office */}
-              <div
-                className="persona-action-card admin"
-                onClick={fillAdmin}
-                role="button"
-                tabIndex={0}
-              >
-                <div className="persona-avatar-box admin">
-                  <Building2 size={20} />
-                </div>
-                <div className="persona-details-col">
-                  <div className="persona-head-row">
-                    <strong>1. Agency Back Office (/admin)</strong>
-                    <span className="persona-role-tag admin">SuperAdmin</span>
+            {apiMode === 'demo' && (
+              <>
+                {/* Quick 1-Click Persona Cards (Demo Mode Only) */}
+                <div className="persona-selection-grid">
+                  {/* Card 1: Agency Back Office */}
+                  <div
+                    className="persona-action-card admin"
+                    onClick={fillAdmin}
+                    role="button"
+                    tabIndex={0}
+                  >
+                    <div className="persona-avatar-box admin">
+                      <Building2 size={20} />
+                    </div>
+                    <div className="persona-details-col">
+                      <div className="persona-head-row">
+                        <strong>1. Agency Back Office (/admin)</strong>
+                        <span className="persona-role-tag admin">SuperAdmin</span>
+                      </div>
+                      <span className="persona-desc-line">Workspaces, Outcome-Based Packages, AI Brain & Tickets</span>
+                      <code className="persona-cred-code">admin@buildicy.com • Password123!</code>
+                    </div>
+                    <ArrowRight size={16} className="persona-arrow-icon" />
                   </div>
-                  <span className="persona-desc-line">Workspaces, Outcome-Based Packages, AI Brain & Tickets</span>
-                  <code className="persona-cred-code">admin@buildicy.com • Password123!</code>
-                </div>
-                <ArrowRight size={16} className="persona-arrow-icon" />
-              </div>
 
-              {/* Card 2: Client Portal */}
-              <div
-                className="persona-action-card client"
-                onClick={fillClient}
-                role="button"
-                tabIndex={0}
-              >
-                <div className="persona-avatar-box client">
-                  <UserCheck size={20} />
-                </div>
-                <div className="persona-details-col">
-                  <div className="persona-head-row">
-                    <strong>2. Client Portal (/)</strong>
-                    <span className="persona-role-tag client">Prestige Realty</span>
+                  {/* Card 2: Client Portal */}
+                  <div
+                    className="persona-action-card client"
+                    onClick={fillClient}
+                    role="button"
+                    tabIndex={0}
+                  >
+                    <div className="persona-avatar-box client">
+                      <UserCheck size={20} />
+                    </div>
+                    <div className="persona-details-col">
+                      <div className="persona-head-row">
+                        <strong>2. Client Portal (/)</strong>
+                        <span className="persona-role-tag client">Prestige Realty</span>
+                      </div>
+                      <span className="persona-desc-line">Real-Time Lead Recovery, Live WhatsApp Chats & Site Visits</span>
+                      <code className="persona-cred-code">client@prestigerealty.com • Password123!</code>
+                    </div>
+                    <ArrowRight size={16} className="persona-arrow-icon" />
                   </div>
-                  <span className="persona-desc-line">Real-Time Lead Recovery, Live WhatsApp Chats & Site Visits</span>
-                  <code className="persona-cred-code">client@prestigerealty.com • Password123!</code>
                 </div>
-                <ArrowRight size={16} className="persona-arrow-icon" />
-              </div>
-            </div>
 
-            <div className="login-divider-row">
-              <span>OR ENTER CUSTOM CREDENTIALS</span>
-            </div>
+                <div className="login-divider-row">
+                  <span>OR ENTER CUSTOM CREDENTIALS</span>
+                </div>
+              </>
+            )}
 
             {/* Custom Credentials Form */}
             <form

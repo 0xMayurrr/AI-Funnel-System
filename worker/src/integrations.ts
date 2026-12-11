@@ -6,6 +6,7 @@
  */
 
 export interface IntegrationsEnv {
+  DEMO_MODE?: string
   META_WHATSAPP_TOKEN?: string
   META_WHATSAPP_PHONE_ID?: string
   META_WHATSAPP_APP_SECRET?: string
@@ -44,8 +45,8 @@ export async function sendMetaWhatsAppMessage(
   const token = env.META_WHATSAPP_TOKEN
   const phoneId = env.META_WHATSAPP_PHONE_ID
 
-  if (!token || !phoneId) {
-    // Demo / offline mode fallback
+  if (env.DEMO_MODE === 'true' || !token || !phoneId) {
+    // Demo / offline mode fallback — never send real external messages from demo
     return {
       status: 'simulated',
       provider: 'local_memory_fallback',
@@ -59,6 +60,7 @@ export async function sendMetaWhatsAppMessage(
 
   const response = await fetch(endpoint, {
     method: 'POST',
+    signal: AbortSignal.timeout(10000),
     headers: {
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json'
@@ -256,6 +258,12 @@ export async function syncLeadToAllConfiguredCRMs(
   synced_destinations: string[]
   results: Record<string, unknown>
 }> {
+  if (env.DEMO_MODE === 'true') {
+    return {
+      synced_destinations: ['Demo CRM Adapter (Simulated)'],
+      results: { mode: 'demo_simulated' }
+    }
+  }
   const results: Record<string, unknown> = {}
   const syncedDestinations: string[] = []
 
@@ -277,9 +285,8 @@ export async function syncLeadToAllConfiguredCRMs(
   results.zoho = zohoRes
   results.webhook = webhookRes
 
-  // If no external credentials configured yet, record that local demo adapter handled it
-  if (syncedDestinations.length === 0) {
-    syncedDestinations.push('Google Sheets (Demo Mode)', 'HubSpot (Demo Mode)')
+  if (syncedDestinations.length === 0 && env.DEMO_MODE === 'true') {
+    syncedDestinations.push('Demo CRM Adapter (Simulated)')
   }
 
   return {

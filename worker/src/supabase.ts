@@ -7,7 +7,8 @@ export class SupabaseHttpError extends Error {
   constructor(message: string, readonly status: number, readonly code = 'SUPABASE_ERROR') { super(message); this.name = 'SupabaseHttpError' }
 }
 
-export const configured = (env?: SupabaseEnv) => Boolean(env?.SUPABASE_URL && env?.SUPABASE_ANON_KEY)
+export const isDemoMode = (env?: SupabaseEnv) => env?.DEMO_MODE === 'true' || !Boolean(env?.SUPABASE_URL && env?.SUPABASE_ANON_KEY)
+export const configured = (env?: SupabaseEnv) => env?.DEMO_MODE !== 'true' && Boolean(env?.SUPABASE_URL && env?.SUPABASE_ANON_KEY)
 const base = (env: SupabaseEnv) => env.SUPABASE_URL!.replace(/\/$/, '')
 const headers = (env: SupabaseEnv, token?: string, json = false) => ({ apikey: env.SUPABASE_ANON_KEY!, ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(json ? { 'Content-Type': 'application/json' } : {}) })
 
@@ -41,7 +42,7 @@ export async function supabaseServiceRequest<T>(env:PrivilegedEnv,path:string,in
 }
 
 export async function workspaceActor(c: Context<{ Bindings: SupabaseEnv }>, permission?: string, moduleCode?: string): Promise<WorkspaceActor> {
-  const env = c.env
+  const env: SupabaseEnv = { ...(c.env ?? {}), ...(typeof process !== 'undefined' ? (process.env as SupabaseEnv) : {}) }
   const authorization = c.req.header('Authorization')
   const token = authorization?.match(/^Bearer\s+(.+)$/i)?.[1]
   if (!token) throw new SupabaseHttpError('Sign in to continue.', 401, 'AUTH_REQUIRED')

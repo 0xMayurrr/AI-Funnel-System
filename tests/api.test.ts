@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import app from '../worker/src/app.ts'
 
 const env={DEMO_MODE:'true',APP_ORIGIN:'http://localhost:5173'}
-const request=(path:string,init?:RequestInit)=>app.request(`/api/v1${path}`,init,env)
+const request=(path:string,init?:RequestInit)=>app.request(`/api/v1${path}`,{...init,headers:{Authorization:'Bearer buildicy-session-admin-token',...(init?.headers ?? {})}},env)
 
 test('funnel creation, publish and public lead intake work end to end',async()=>{
   const slug=`api-check-${crypto.randomUUID().slice(0,8)}`

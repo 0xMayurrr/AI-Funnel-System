@@ -8,7 +8,7 @@ import {
 } from '../packages/workflow-core/src/index.ts'
 
 const env = { DEMO_MODE: 'true', APP_ORIGIN: 'http://localhost:5173' }
-const request = (path: string, init?: RequestInit) => app.request(`/api/v1${path}`, init, env)
+const request = (path: string, init?: RequestInit) => app.request(`/api/v1${path}`, { ...init, headers: { Authorization: 'Bearer buildicy-session-admin-token', ...(init?.headers ?? {}) } }, env)
 
 test('canonical lead stage transitions enforce valid progression and reject illegal jumps', () => {
   // Valid progression
@@ -255,8 +255,8 @@ test('production integration adapters: real Meta WhatsApp and multi-CRM adapters
   assert.equal(res.status, 'simulated')
   assert.equal(res.provider, 'local_memory_fallback')
 
-  // Multi-CRM dispatcher verifies destination routing
-  const crmResult = await syncLeadToAllConfiguredCRMs({}, {
+  // Multi-CRM dispatcher verifies destination routing in demo mode
+  const crmResult = await syncLeadToAllConfiguredCRMs({ DEMO_MODE: 'true' }, {
     id: 'lead-test-1',
     name: 'Marcus Vance',
     email: 'marcus@vancerealty.com',

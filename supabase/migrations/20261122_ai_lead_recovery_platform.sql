@@ -167,6 +167,9 @@ create table if not exists public.appointments (
   crm_sync_status text not null default 'pending',
   created_at timestamptz not null default now()
 );
+alter table if exists public.appointments
+  add column if not exists lead_id uuid references public.leads(id) on delete cascade,
+  add column if not exists start_time timestamptz;
 create index if not exists idx_appointments_workspace_time on public.appointments(workspace_id, start_time);
 create index if not exists idx_appointments_lead on public.appointments(lead_id);
 
