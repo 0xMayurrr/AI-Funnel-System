@@ -1,5 +1,6 @@
 import app from './app.ts'
 import { dispatchDueActions } from './dispatch.ts'
+import { hasConfiguredAIProvider } from './ai-provider.ts'
 
 // Fail fast on missing required env vars in live mode
 const DEMO_MODE = process.env.DEMO_MODE
@@ -10,8 +11,9 @@ if (DEMO_MODE !== 'true') {
   const missing: string[] = []
   if (!SUPABASE_URL) missing.push('SUPABASE_URL')
   if (!SUPABASE_ANON_KEY) missing.push('SUPABASE_ANON_KEY')
-  if (!process.env.AI_API_KEY) missing.push('AI_API_KEY')
-  if (!process.env.AI_API_URL) missing.push('AI_API_URL')
+  if (!hasConfiguredAIProvider(process.env)) {
+    missing.push('AI_API_KEY (or OPENAI_API_KEY / OPENROUTER_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY)')
+  }
   if (missing.length) {
     console.error(`[STARTUP ERROR] Missing required env vars: ${missing.join(', ')}. Set DEMO_MODE=true to run without them.`)
     process.exit(1)

@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { generateValidated } from '../../../ai-core/src/index.ts'
-import { AGENT_PROMPTS } from '../prompts/registry.ts'
+import { getAgentSystemPrompt } from '../prompts/registry.ts'
+import { resolveAgentThinkingProfile } from '../policies/thinking.ts'
 import { sanitizeUntrustedText } from '../policies/guardrails.ts'
 import type { AgentContext } from '../types.ts'
 
@@ -28,8 +29,29 @@ export const leadQualificationOutputSchema = z.object({
   requires_human: z.boolean(),
 })
 
-export type LeadQualificationInput = z.infer<typeof leadQualificationInputSchema>
+export type LeadQualificationInput = z.input<typeof leadQualificationInputSchema>
 export type LeadQualificationOutput = z.infer<typeof leadQualificationOutputSchema>
+
+function extractBudgetFromText(text: string): number | undefined {
+  const mMatch = text.match(/\$\s?(\d+(?:\.\d+)?)\s?(?:m|million)\b/i)
+  if (mMatch) return Math.round(Number(mMatch[1]) * 1_000_000)
+  const kMatch = text.match(/\$\s?(\d+(?:\.\d+)?)\s?k\b/i)
+  if (kMatch) return Math.round(Number(kMatch[1]) * 1_000)
+  const plainMatch = text.match(/\$\s?(\d{1,3}(?:,\d{3})+|\d{4,})/)
+  if (plainMatch) return Number(plainMatch[1].replace(/,/g, ''))
+  return undefined
+}
+
+function extractTimelineDaysFromText(text: string): number | undefined {
+  const days = text.match(/\b(\d{1,3})\s*(?:-|\sto\s)?\s*days?\b/i)
+  if (days) return Number(days[1])
+  const weeks = text.match(/\b(\d{1,2})\s*weeks?\b/i)
+  if (weeks) return Number(weeks[1]) * 7
+  const months = text.match(/\b(\d{1,2})\s*months?\b/i)
+  if (months) return Number(months[1]) * 30
+  if (/\b(immediate|immediately|asap|this week|this month)\b/i.test(text)) return 14
+  return undefined
+}
 
 export async function runLeadQualificationAgent(
   ctx: AgentContext,
@@ -42,11 +64,12 @@ export async function runLeadQualificationAgent(
     try {
       const res = await generateValidated(ctx.provider, {
         model: ctx.model,
-        systemPrompt: AGENT_PROMPTS['lead-qualification'].system,
+        systemPrompt: getAgentSystemPrompt('lead-qualification'),
         input: { ...input, serviceInquiry: inquiry, dna: ctx.businessDna ?? null },
         outputSchema: leadQualificationOutputSchema,
         timeoutMs: 25000,
         maxRetries: 1,
+        thinking: ctx.thinkingProfile ?? resolveAgentThinkingProfile('lead-qualification', ctx, input),
       })
       const lowConf = res.output.confidence < input.rules.minimum_confidence
       return {
@@ -68,6 +91,8 @@ export async function runLeadQualificationAgent(
   const missing: string[] = []
   const lower = inquiry.toLowerCase()
   const minBudget = input.rules.minimum_budget ?? ctx.businessDna?.services_and_products.minimum_budget
+  const resolvedBudget = input.budgetNumeric ?? extractBudgetFromText(inquiry)
+  const resolvedTimeline = input.timelineDays ?? extractTimelineDaysFromText(inquiry)
 
   const hitDisqualifier = input.rules.disqualifiers.find(d => lower.includes(d.toLowerCase()))
   if (hitDisqualifier) {
@@ -87,14 +112,14 @@ export async function runLeadQualificationAgent(
     }
   }
 
-  if (minBudget && input.budgetNumeric !== undefined) {
-    if (input.budgetNumeric < minBudget) {
-      evidence.push(`Budget ${input.budgetNumeric} is below minimum threshold ${minBudget}`)
+  if (minBudget && resolvedBudget !== undefined) {
+    if (resolvedBudget < minBudget) {
+      evidence.push(`Budget ${resolvedBudget} is below minimum threshold ${minBudget}`)
       return {
         output: {
           classification: 'unqualified',
           confidence: 0.9,
-          extracted_fields: { budgetNumeric: input.budgetNumeric },
+          extracted_fields: { budgetNumeric: resolvedBudget },
           missing_information: [],
           evidence,
           requires_human: false,
@@ -104,12 +129,12 @@ export async function runLeadQualificationAgent(
         outputTokens: 0,
       }
     }
-    evidence.push(`Budget ${input.budgetNumeric} meets minimum threshold ${minBudget}`)
+    evidence.push(`Budget ${resolvedBudget} meets minimum threshold ${minBudget}`)
   } else if (minBudget) {
     missing.push('budget')
   }
 
-  if (input.timelineDays === undefined && !input.answers.timeline) {
+  if (resolvedTimeline === undefined && !input.answers.timeline) {
     missing.push('timeline')
   } else {
     evidence.push('Timeline provided')
@@ -128,7 +153,11 @@ export async function runLeadQualificationAgent(
     output: {
       classification,
       confidence,
-      extracted_fields: { ...input.answers, ...(input.budgetNumeric ? { budgetNumeric: input.budgetNumeric } : {}) },
+      extracted_fields: {
+        ...input.answers,
+        ...(resolvedBudget !== undefined ? { budgetNumeric: resolvedBudget } : {}),
+        ...(resolvedTimeline !== undefined ? { timelineDays: resolvedTimeline } : {}),
+      },
       missing_information: Array.from(new Set(missing)),
       evidence: evidence.length ? evidence : ['Initial enquiry received; awaiting criteria confirmation'],
       next_question: missing.length ? `Could you share your ${missing[0]} so we can match you with the right option?` : undefined,

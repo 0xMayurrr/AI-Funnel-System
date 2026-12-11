@@ -9,18 +9,25 @@ import {
 import {
   executeAgent,
   getAgentRegistry,
+  runLeadPipelineGraph,
+  runOnboardingPipelineGraph,
+  runRecoveryPipelineGraph,
   type AgentExecutionRecord,
   type AgentName,
+  type LeadPipelineInput,
+  type OnboardingPipelineInput,
+  type RecoveryPipelineInput,
 } from '../../packages/ai-agents/src/index.ts'
+import type { AIProviderEnv, ThinkingEffort } from '../../packages/ai-core/src/index.ts'
 import {
   AUTOMATION_REGISTRY,
   evaluateAutomationPolicy,
 } from '../../packages/automations/src/index.ts'
-import { OpenAICompatibleProvider } from './ai-provider.ts'
+import { maybeCreateAIProvider } from './ai-provider.ts'
 import { configured, supabaseRequest, supabaseServiceRequest, type SupabaseEnv } from './supabase.ts'
 
 export type PlatformRouteDeps<TEnv extends SupabaseEnv> = {
-  localEnv: (env?: TEnv) => TEnv & { AI_API_KEY?: string; AI_API_URL?: string; AI_PROVIDER_CODE?: string }
+  localEnv: (env?: TEnv) => TEnv & AIProviderEnv
   requireActor: (c: any, permission?: string, moduleCode?: string) => Promise<{ userId: string; workspaceId: string; role: string; accessToken: string; isPlatformAdmin: boolean }>
   requireAdmin: (c: any) => Promise<{ userId: string; accessToken: string }>
   errorResponse: (c: any, error: unknown) => Response
@@ -157,6 +164,110 @@ export function createPlatformRoutes<TEnv extends SupabaseEnv>(deps: PlatformRou
     } catch (error) { return deps.errorResponse(c, error) }
   })
 
+  async function buildActorAgentContext(
+    env: TEnv & AIProviderEnv,
+    actor: { userId: string; workspaceId: string; accessToken: string },
+    model?: string,
+    thinkingEffort?: ThinkingEffort
+  ) {
+    let dnaRecord = deps.memoryBusinessDna[actor.workspaceId]
+    let knowledgeSnippets = deps.memoryKnowledgeDocs
+      .filter(d => d.workspace_id === actor.workspaceId && d.approved)
+      .map(d => ({ title: d.title, content: d.content }))
+
+    if (configured(env)) {
+      const [dnaRows, kdRows] = await Promise.all([
+        supabaseRequest<Array<Record<string, unknown>>>(env, actor.accessToken, `/rest/v1/business_dna_profiles?select=status,dna_payload&workspace_id=eq.${actor.workspaceId}&limit=1`).catch(() => []),
+        supabaseRequest<Array<{ title: string; content: string }>>(env, actor.accessToken, `/rest/v1/knowledge_documents?select=title,content&workspace_id=eq.${actor.workspaceId}&approved=eq.true&limit=20`).catch(() => []),
+      ])
+      if (dnaRows[0]) {
+        dnaRecord = { status: dnaRows[0].status, dna: dnaRows[0].dna_payload }
+      }
+      knowledgeSnippets = kdRows
+    }
+
+    const provider = maybeCreateAIProvider(env)
+    return {
+      workspaceId: actor.workspaceId,
+      actorUserId: actor.userId,
+      model: model || 'gpt-4o-mini',
+      provider,
+      businessDna: dnaRecord?.dna,
+      dnaApproved: dnaRecord?.status === 'approved',
+      knowledgeSnippets,
+      thinkingEffort,
+    }
+  }
+
+  router.post('/ai-agents/pipeline/run', async (c) => {
+    const env = deps.localEnv(c.env)
+    try {
+      const actor = await deps.requireActor(c, 'leads.manage')
+      const body = await c.req.json().catch(() => ({})) as Partial<LeadPipelineInput> &
+        Partial<OnboardingPipelineInput> &
+        Partial<RecoveryPipelineInput> & {
+          pipelineType?: 'lead' | 'onboarding' | 'recovery'
+          model?: string
+          thinkingEffort?: ThinkingEffort
+        }
+      const ctx = await buildActorAgentContext(env, actor, body.model, body.thinkingEffort)
+
+      if (body.pipelineType === 'onboarding') {
+        const result = await runOnboardingPipelineGraph(ctx, {
+          businessName: body.businessName || 'Workspace Business',
+          industry: body.industry,
+          websiteUrl: body.websiteUrl,
+          websiteText: body.websiteText,
+          documentTexts: body.documentTexts,
+          funnelObjective: body.funnelObjective,
+          funnelDirection: body.funnelDirection,
+          funnelChannel: body.funnelChannel,
+        })
+        return c.json({ data: result }, 201)
+      }
+
+      if (body.pipelineType === 'recovery') {
+        const result = await runRecoveryPipelineGraph(ctx, {
+          leadId: body.leadId,
+          leadName: body.leadName || 'Prospect',
+          appointmentTitle: body.appointmentTitle,
+          missedAt: body.missedAt || new Date().toISOString(),
+          verifiedNoShow: Boolean(body.verifiedNoShow),
+          optedOut: body.optedOut,
+          attemptNumber: body.attemptNumber,
+          channel: body.channel === 'email' ? 'email' : 'whatsapp',
+        })
+        return c.json({ data: result }, 201)
+      }
+
+      const result = await runLeadPipelineGraph(ctx, {
+        leadId: body.leadId,
+        conversationId: body.conversationId,
+        leadName: body.leadName || 'Prospect',
+        serviceInquiry: body.serviceInquiry || '',
+        budgetNumeric: body.budgetNumeric,
+        minimumBudget: body.minimumBudget,
+        timelineDays: body.timelineDays,
+        answers: body.answers,
+        latestMessage: body.latestMessage,
+        channel: body.channel === 'email' || body.channel === 'whatsapp' || body.channel === 'web_form' || body.channel === 'web_chat' || body.channel === 'instagram' || body.channel === 'messenger'
+          ? body.channel
+          : 'whatsapp',
+        bookingMode: body.bookingMode,
+        availableSlots: body.availableSlots,
+        requestedSlot: body.requestedSlot,
+        timezone: body.timezone,
+        optedOut: body.optedOut,
+        hasConfirmedAppointment: body.hasConfirmedAppointment,
+        autoBookThreshold: body.autoBookThreshold,
+        messagesExchanged: body.messagesExchanged,
+        hoursSinceLastActivity: body.hoursSinceLastActivity,
+        rules: body.rules,
+      })
+      return c.json({ data: result }, 201)
+    } catch (error) { return deps.errorResponse(c, error) }
+  })
+
   router.post('/ai-agents/:agentName/run', async (c) => {
     const env = deps.localEnv(c.env)
     const agentName = c.req.param('agentName') as AgentName
@@ -167,36 +278,12 @@ export function createPlatformRoutes<TEnv extends SupabaseEnv>(deps: PlatformRou
 
     try {
       const actor = await deps.requireActor(c, 'leads.manage')
-      const body = await c.req.json().catch(() => ({})) as { input?: Record<string, unknown>; leadId?: string; conversationId?: string; model?: string }
-      let dnaRecord = deps.memoryBusinessDna[actor.workspaceId]
-      let knowledgeSnippets = deps.memoryKnowledgeDocs
-        .filter(d => d.workspace_id === actor.workspaceId && d.approved)
-        .map(d => ({ title: d.title, content: d.content }))
-
-      if (configured(env)) {
-        const [dnaRows, kdRows] = await Promise.all([
-          supabaseRequest<Array<Record<string, unknown>>>(env, actor.accessToken, `/rest/v1/business_dna_profiles?select=status,dna_payload&workspace_id=eq.${actor.workspaceId}&limit=1`).catch(() => []),
-          supabaseRequest<Array<{ title: string; content: string }>>(env, actor.accessToken, `/rest/v1/knowledge_documents?select=title,content&workspace_id=eq.${actor.workspaceId}&approved=eq.true&limit=20`).catch(() => []),
-        ])
-        if (dnaRows[0]) {
-          dnaRecord = { status: dnaRows[0].status, dna: dnaRows[0].dna_payload }
-        }
-        knowledgeSnippets = kdRows
-      }
-
-      const provider = env.AI_API_KEY && env.AI_API_URL ? new OpenAICompatibleProvider(env) : undefined
+      const body = await c.req.json().catch(() => ({})) as { input?: Record<string, unknown>; leadId?: string; conversationId?: string; model?: string; thinkingEffort?: ThinkingEffort }
+      const ctx = await buildActorAgentContext(env, actor, body.model, body.thinkingEffort)
 
       const execution = await executeAgent(
         agentName,
-        {
-          workspaceId: actor.workspaceId,
-          actorUserId: actor.userId,
-          model: body.model || 'gpt-4o-mini',
-          provider,
-          businessDna: dnaRecord?.dna,
-          dnaApproved: dnaRecord?.status === 'approved',
-          knowledgeSnippets,
-        },
+        ctx,
         (body.input ?? {}) as any,
         { leadId: body.leadId, conversationId: body.conversationId }
       )

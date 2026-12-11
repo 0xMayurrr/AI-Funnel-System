@@ -1,4 +1,4 @@
-import type { AIProvider } from '../../ai-core/src/index.ts'
+import type { AIProvider, ThinkingEffort, ThinkingProfile } from '../../ai-core/src/index.ts'
 import type { BusinessDnaInput } from '../../contracts/src/index.ts'
 
 export type AgentName =
@@ -19,12 +19,22 @@ export interface AgentContext {
   businessDna?: BusinessDnaInput
   dnaApproved: boolean
   knowledgeSnippets?: Array<{ title: string; content: string }>
+  thinkingEffort?: ThinkingEffort
+  thinkingProfile?: ThinkingProfile
   callDepth?: number
   maxCallDepth?: number
 }
 
+export interface AgentTraceStep {
+  node: string
+  status: 'completed' | 'skipped'
+  detail: string
+  durationMs?: number
+}
+
 export interface AgentExecutionRecord<TOutput = unknown> {
   id: string
+  threadId?: string
   workspaceId: string
   agentName: AgentName
   agentVersion: string
@@ -39,6 +49,10 @@ export interface AgentExecutionRecord<TOutput = unknown> {
   latencyMs: number
   validationStatus: 'validated' | 'failed' | 'fallback'
   executionMode: 'live_ai' | 'deterministic_fallback'
+  orchestrationEngine?: 'langgraph'
+  thinkingEffort?: ThinkingEffort
+  thinkingBudgetTokens?: number
+  graphTrace?: AgentTraceStep[]
   toolsUsed: string[]
   createdAt: string
 }
