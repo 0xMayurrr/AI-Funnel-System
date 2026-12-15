@@ -1,10 +1,12 @@
-import { useEffect, useState } from 'react'
+import { Suspense, lazy, useEffect, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { Command, Check, LockKeyhole, ArrowRight, LoaderCircle, Sparkles } from 'lucide-react'
-import { LoginPage } from './login/LoginPage'
-import { ClientPortal } from './client/ClientPortal'
-import { BackOffice as BackOfficeView } from './admin/BackOffice'
-import { PublicWebsite } from './website/PublicWebsite'
+import { PageShellSkeleton } from './components/SkeletonLoader'
+
+const LoginPage = lazy(() => import('./login/LoginPage').then(m => ({ default: m.LoginPage })))
+const ClientPortal = lazy(() => import('./client/ClientPortal').then(m => ({ default: m.ClientPortal })))
+const BackOfficeView = lazy(() => import('./admin/BackOffice').then(m => ({ default: m.BackOffice })))
+const PublicWebsite = lazy(() => import('./website/PublicWebsite').then(m => ({ default: m.PublicWebsite })))
 
 type FunnelField = {
   key: string
@@ -139,31 +141,47 @@ export default function App() {
 
   if (routePath === '/website') {
     return (
-      <PublicWebsite
-        onNavigateLogin={() => navigate('/login')}
-        onNavigateFunnel={slug => navigate(`/public/${slug}`)}
-      />
+      <Suspense fallback={<PageShellSkeleton />}>
+        <PublicWebsite
+          onNavigateLogin={() => navigate('/login')}
+          onNavigateFunnel={slug => navigate(`/public/${slug}`)}
+        />
+      </Suspense>
     )
   }
 
   if (routePath === '/login' || (routePath === '/admin' && !isLoggedIn)) {
-    return <LoginPage onLoginSuccess={handleLoginSuccess} onBackToWebsite={() => navigate('/')} />
+    return (
+      <Suspense fallback={<PageShellSkeleton />}>
+        <LoginPage onLoginSuccess={handleLoginSuccess} onBackToWebsite={() => navigate('/')} />
+      </Suspense>
+    )
   }
 
   if (!isLoggedIn) {
     return (
-      <PublicWebsite
-        onNavigateLogin={() => navigate('/login')}
-        onNavigateFunnel={slug => navigate(`/public/${slug}`)}
-      />
+      <Suspense fallback={<PageShellSkeleton />}>
+        <PublicWebsite
+          onNavigateLogin={() => navigate('/login')}
+          onNavigateFunnel={slug => navigate(`/public/${slug}`)}
+        />
+      </Suspense>
     )
   }
 
   if (currentRole === 'admin') {
-    return <BackOfficeView onSignOut={handleSignOut} onViewWebsite={() => navigate('/website')} />
+    return (
+      <Suspense fallback={<PageShellSkeleton />}>
+        <BackOfficeView onSignOut={handleSignOut} onViewWebsite={() => navigate('/website')} />
+      </Suspense>
+    )
   }
 
-  return <ClientPortal onSignOut={handleSignOut} onViewWebsite={() => navigate('/website')} />
+  return (
+    <Suspense fallback={<PageShellSkeleton />}>
+      <ClientPortal onSignOut={handleSignOut} onViewWebsite={() => navigate('/website')} />
+    </Suspense>
+  )
 }
 
 function PublicFunnel({ slug, onNavigateHome }: { slug: string; onNavigateHome: () => void }) {

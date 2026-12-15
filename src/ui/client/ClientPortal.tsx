@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { Suspense, lazy, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   LayoutDashboard, Users, MessageSquare, Calendar, RefreshCw,
@@ -12,11 +12,13 @@ import {
   LeadsBreakdownCard,
   AcquisitionSourcesDonut,
 } from '../components/Charts'
-import { ClientWorkflowJourney } from './ClientWorkflowJourney'
-import { WhatsAppChatPanel } from './WhatsAppChatPanel'
-import { BusinessDnaPanel } from '../components/BusinessDnaPanel'
-import { IntegrationHub } from '../admin/IntegrationHub'
+import { PanelSkeleton } from '../components/SkeletonLoader'
 import { api } from '../App'
+
+const ClientWorkflowJourney = lazy(() => import('./ClientWorkflowJourney').then(m => ({ default: m.ClientWorkflowJourney })))
+const WhatsAppChatPanel = lazy(() => import('./WhatsAppChatPanel').then(m => ({ default: m.WhatsAppChatPanel })))
+const BusinessDnaPanel = lazy(() => import('../components/BusinessDnaPanel').then(m => ({ default: m.BusinessDnaPanel })))
+const IntegrationHub = lazy(() => import('../admin/IntegrationHub').then(m => ({ default: m.IntegrationHub })))
 
 type ClientTab =
   | 'overview'
@@ -676,24 +678,26 @@ export function ClientPortal({
                 Select a lead from the Leads tab to open their conversation.
               </div>
             ) : canWhatsApp ? (
-              <WhatsAppChatPanel
-                lead={{
-                  id: selectedLead!.id,
-                  name: selectedLead!.name,
-                  email: selectedLead!.email,
-                  phone: selectedLead!.phone,
-                  company: selectedLead!.company,
-                  service: selectedLead!.service,
-                  budget: selectedLead!.budget,
-                  status: (['new', 'qualified', 'unqualified', 'contacted', 'booked'].includes(selectedLead!.status)
-                    ? selectedLead!.status
-                    : 'qualified') as 'new' | 'qualified' | 'unqualified' | 'contacted' | 'booked',
-                  source: selectedLead!.source,
-                  created_at: selectedLead!.created_at,
-                  verifiedBuyer: (selectedLead!.recovery_score ?? 0) >= 80,
-                }}
-                onRequestAgencyChange={() => setActiveTab('request_changes')}
-              />
+              <Suspense fallback={<PanelSkeleton rows={4} title="Loading conversation" />}>
+                <WhatsAppChatPanel
+                  lead={{
+                    id: selectedLead!.id,
+                    name: selectedLead!.name,
+                    email: selectedLead!.email,
+                    phone: selectedLead!.phone,
+                    company: selectedLead!.company,
+                    service: selectedLead!.service,
+                    budget: selectedLead!.budget,
+                    status: (['new', 'qualified', 'unqualified', 'contacted', 'booked'].includes(selectedLead!.status)
+                      ? selectedLead!.status
+                      : 'qualified') as 'new' | 'qualified' | 'unqualified' | 'contacted' | 'booked',
+                    source: selectedLead!.source,
+                    created_at: selectedLead!.created_at,
+                    verifiedBuyer: (selectedLead!.recovery_score ?? 0) >= 80,
+                  }}
+                  onRequestAgencyChange={() => setActiveTab('request_changes')}
+                />
+              </Suspense>
             ) : (
               <div className="panel" style={{ padding: '24px' }}>
                 <div className="entitlement-lock">
@@ -952,10 +956,12 @@ export function ClientPortal({
 
         {/* 6. AI JOURNEY */}
         {activeTab === 'journey' && (
-          <ClientWorkflowJourney
-            onRequestChange={() => setActiveTab('request_changes')}
-            onNavigateTab={tab => setActiveTab(tab)}
-          />
+          <Suspense fallback={<PanelSkeleton rows={4} title="Loading AI Journey" />}>
+            <ClientWorkflowJourney
+              onRequestChange={() => setActiveTab('request_changes')}
+              onNavigateTab={tab => setActiveTab(tab)}
+            />
+          </Suspense>
         )}
 
         {/* 7. PERFORMANCE */}
@@ -1068,13 +1074,17 @@ export function ClientPortal({
 
         {/* 8. BUSINESS PROFILE (Business DNA) */}
         {activeTab === 'business_profile' && (
-          <BusinessDnaPanel mode="client" />
+          <Suspense fallback={<PanelSkeleton rows={6} title="Loading Business DNA" />}>
+            <BusinessDnaPanel mode="client" />
+          </Suspense>
         )}
 
         {/* 8B. CONNECTIONS & INTEGRATIONS */}
         {activeTab === 'integrations' && (
           <div className="swift-stack">
-            <IntegrationHub workspaceId={sessionStorage.getItem('buildicy_workspace_id') || '00000000-0000-4000-8000-000000000001'} />
+            <Suspense fallback={<PanelSkeleton rows={4} title="Loading Integrations" />}>
+              <IntegrationHub workspaceId={sessionStorage.getItem('buildicy_workspace_id') || '00000000-0000-4000-8000-000000000001'} />
+            </Suspense>
             <div className="panel" style={{ padding: '20px' }}>
               <h3 style={{ margin: '0 0 8px', fontSize: '15px' }}>Calendar & Email Provider Status</h3>
               <div className="dna-summary-grid">

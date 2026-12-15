@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { generateValidated } from '../../../ai-core/src/index.ts'
-import { AGENT_PROMPTS } from '../prompts/registry.ts'
+import { getAgentSystemPrompt } from '../prompts/registry.ts'
+import { resolveAgentThinkingProfile } from '../policies/thinking.ts'
 import type { AgentContext } from '../types.ts'
 
 export const funnelStrategyInputSchema = z.object({
@@ -35,11 +36,12 @@ export async function runFunnelStrategyAgent(
     try {
       const res = await generateValidated(ctx.provider, {
         model: ctx.model,
-        systemPrompt: AGENT_PROMPTS['funnel-strategy'].system,
+        systemPrompt: getAgentSystemPrompt('funnel-strategy'),
         input: { ...input, businessName, dna: ctx.businessDna ?? null },
         outputSchema: funnelStrategyOutputSchema,
         timeoutMs: 25000,
         maxRetries: 1,
+        thinking: ctx.thinkingProfile ?? resolveAgentThinkingProfile('funnel-strategy', ctx, input),
       })
       return {
         output: { ...res.output, requires_client_approval: input.direction === 'outbound' ? true : res.output.requires_client_approval },

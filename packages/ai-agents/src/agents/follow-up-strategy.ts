@@ -1,4 +1,7 @@
 import { z } from 'zod'
+import { generateValidated } from '../../../ai-core/src/index.ts'
+import { getAgentSystemPrompt } from '../prompts/registry.ts'
+import { resolveAgentThinkingProfile } from '../policies/thinking.ts'
 import type { AgentContext } from '../types.ts'
 
 export const followUpStrategyInputSchema = z.object({
@@ -59,6 +62,29 @@ export async function runFollowUpStrategyAgent(
   }
 
   const delayMinutes = input.hoursSinceLastReply < 1 ? 60 : input.attemptsSoFar === 0 ? 15 : 1440
+
+  if (ctx.provider && ctx.dnaApproved) {
+    try {
+      const res = await generateValidated(ctx.provider, {
+        model: ctx.model,
+        systemPrompt: getAgentSystemPrompt('follow-up-strategy'),
+        input: { ...input, businessName, delayMinutes, dna: ctx.businessDna ?? null },
+        outputSchema: followUpStrategyOutputSchema,
+        timeoutMs: 20000,
+        maxRetries: 1,
+        thinking: ctx.thinkingProfile ?? resolveAgentThinkingProfile('follow-up-strategy', ctx, input),
+      })
+      return {
+        output: { ...res.output, should_send: true, recommended_channel: input.channel },
+        validationStatus: 'validated',
+        inputTokens: res.inputTokens ?? 0,
+        outputTokens: res.outputTokens ?? 0,
+      }
+    } catch {
+      // Deterministic fallback
+    }
+  }
+
   return {
     output: {
       should_send: true,

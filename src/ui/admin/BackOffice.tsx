@@ -1,14 +1,16 @@
-import { useEffect, useState } from 'react'
+import { Suspense, lazy, useEffect, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   Command, Plus, Check, X, Building2, Rocket, Inbox, Brain,
   TrendingUp, Activity, Layers, Calendar, Plug,
   CreditCard, Shield, Server, MessageSquare, Users, RefreshCw, ExternalLink
 } from 'lucide-react'
-import { BusinessDnaPanel } from '../components/BusinessDnaPanel'
 import { RevenueTrendChart, RetentionSegmentedBars } from '../components/Charts'
-import { IntegrationHub } from './IntegrationHub'
+import { PanelSkeleton } from '../components/SkeletonLoader'
 import { api } from '../App'
+
+const BusinessDnaPanel = lazy(() => import('../components/BusinessDnaPanel').then(m => ({ default: m.BusinessDnaPanel })))
+const IntegrationHub = lazy(() => import('./IntegrationHub').then(m => ({ default: m.IntegrationHub })))
 
 type WorkspaceItem = {
   id: string
@@ -757,7 +759,9 @@ export function BackOffice({
 
         {/* 3. BUSINESS DNA APPROVAL */}
         {activeTab === 'business_dna' && (
-          <BusinessDnaPanel mode="admin" workspaceId={selectedWsId} />
+          <Suspense fallback={<PanelSkeleton rows={6} title="Loading Business DNA" />}>
+            <BusinessDnaPanel mode="admin" workspaceId={selectedWsId} />
+          </Suspense>
         )}
 
         {/* 4. DFY FUNNEL PUBLISHER */}
@@ -1058,15 +1062,20 @@ export function BackOffice({
           <div className="panel" style={{ padding: '22px' }}>
             <h2 style={{ margin: '0 0 6px', fontSize: '16px' }}>AI Qualification & Funnel Orchestration (Admin Only)</h2>
             <p style={{ margin: '0 0 18px', fontSize: '13px', color: '#64748b' }}>
-              Configure the OpenAI model, orchestration mode, and qualification/booking thresholds. Never exposed to clients.
+              Configure the AI model (OpenAI, Claude, Gemini, or OpenRouter), LangGraph orchestration mode, and thresholds. Never exposed to clients.
             </p>
             <div className="dna-fields-2">
-              <label>OpenAI Model
+              <label>AI Model (Plug &amp; Play Provider)
                 <select value={aiDraft.model} onChange={e => setAiDraft({ ...aiDraft, model: e.target.value })}>
-                  <option value="gpt-4o-mini">gpt-4o-mini (Fast Qualification)</option>
-                  <option value="gpt-4o">gpt-4o (Executive Reasoning)</option>
-                  <option value="gpt-4.1">gpt-4.1 (High-Precision Policy Adherence)</option>
-                  <option value="gpt-4.1-mini">gpt-4.1-mini</option>
+                  <option value="gpt-4o-mini">OpenAI — gpt-4o-mini (Fast Qualification)</option>
+                  <option value="gpt-4o">OpenAI — gpt-4o (Executive Reasoning)</option>
+                  <option value="gpt-4.1">OpenAI — gpt-4.1 (Policy Adherence)</option>
+                  <option value="claude-sonnet-4-20250514">Anthropic — claude-sonnet-4 (Extended Thinking)</option>
+                  <option value="claude-3-5-haiku-latest">Anthropic — claude-3-5-haiku (Fast)</option>
+                  <option value="gemini-2.5-flash">Google — gemini-2.5-flash (Adaptive Thinking)</option>
+                  <option value="gemini-2.5-pro">Google — gemini-2.5-pro (Deep Reasoning)</option>
+                  <option value="openai/gpt-4o-mini">OpenRouter — openai/gpt-4o-mini</option>
+                  <option value="anthropic/claude-sonnet-4">OpenRouter — anthropic/claude-sonnet-4</option>
                 </select>
               </label>
               <label>Orchestration Architecture
@@ -1297,10 +1306,12 @@ export function BackOffice({
         {/* 8. INTEGRATIONS STATUS */}
         {activeTab === 'integrations' && (
           <div className="swift-stack">
-            <IntegrationHub workspaceId={selectedWsId} />
+            <Suspense fallback={<PanelSkeleton rows={4} title="Loading Integrations" />}>
+              <IntegrationHub workspaceId={selectedWsId} />
+            </Suspense>
             <div className="swift-grid-2">
               {[
-                { name: 'OpenAI Qualification Engine', connected: true, mode: 'Live Connected', detail: 'Using server-side AI_API_KEY via OpenAI-compatible transport.' },
+                { name: 'Plug-and-Play AI Engine', connected: true, mode: 'Auto-Detect Active', detail: 'Supports OpenAI, OpenRouter, Anthropic Claude, and Google Gemini keys with adaptive thinking efficiency.' },
                 { name: 'Meta WhatsApp Cloud API', connected: waStatus.data?.configured ?? false, mode: waStatus.data?.configured ? 'Live Connected' : 'Demo Simulation', detail: waStatus.data?.configured ? 'Graph API v21.0 active.' : 'Set META_WHATSAPP_TOKEN & META_WHATSAPP_PHONE_ID for live delivery.' },
                 { name: 'Calendar Availability (Calendly / Google)', connected: false, mode: 'Demo Simulation', detail: 'Conflict detection runs against workspace appointment store in demo mode.' },
                 { name: 'CRM Sync (HubSpot / Google Sheets / Zoho)', connected: false, mode: 'Demo Simulation', detail: 'Executes live when HUBSPOT_ACCESS_TOKEN or webhook secrets are provided.' },

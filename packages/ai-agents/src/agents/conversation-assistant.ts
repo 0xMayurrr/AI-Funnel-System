@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { generateValidated } from '../../../ai-core/src/index.ts'
-import { AGENT_PROMPTS } from '../prompts/registry.ts'
+import { getAgentSystemPrompt } from '../prompts/registry.ts'
+import { resolveAgentThinkingProfile } from '../policies/thinking.ts'
 import { sanitizeUntrustedText } from '../policies/guardrails.ts'
 import type { AgentContext } from '../types.ts'
 
@@ -26,7 +27,7 @@ export const conversationAssistantOutputSchema = z.object({
   confidence: z.number().min(0).max(1),
 })
 
-export type ConversationAssistantInput = z.infer<typeof conversationAssistantInputSchema>
+export type ConversationAssistantInput = z.input<typeof conversationAssistantInputSchema>
 export type ConversationAssistantOutput = z.infer<typeof conversationAssistantOutputSchema>
 
 export async function runConversationAssistantAgent(
@@ -84,7 +85,7 @@ export async function runConversationAssistantAgent(
       const res = await generateValidated(ctx.provider, {
         model: ctx.model,
         systemPrompt: [
-          AGENT_PROMPTS['conversation-assistant'].system,
+          getAgentSystemPrompt('conversation-assistant'),
           ctx.businessDna ? `Approved Business DNA: ${JSON.stringify(ctx.businessDna)}` : '',
           ctx.knowledgeSnippets?.length ? `Approved Knowledge: ${JSON.stringify(ctx.knowledgeSnippets.slice(0, 5))}` : '',
         ].filter(Boolean).join('\n\n'),
@@ -92,6 +93,7 @@ export async function runConversationAssistantAgent(
         outputSchema: conversationAssistantOutputSchema,
         timeoutMs: 25000,
         maxRetries: 1,
+        thinking: ctx.thinkingProfile ?? resolveAgentThinkingProfile('conversation-assistant', ctx, input),
       })
       return {
         output: res.output,

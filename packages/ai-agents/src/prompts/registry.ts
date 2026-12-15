@@ -1,10 +1,11 @@
 import type { AgentName, AgentRegistryEntry } from '../types.ts'
+import { loadAgentInstructions } from './instructions-loader.ts'
 
 export const AGENT_PROMPTS: Record<AgentName, { version: string; system: string }> = {
   'business-analysis': {
     version: 'v1.0.0',
     system:
-      'You are Buildicy Business Analysis Agent. Extract verified business offerings, target audience, pricing notes, policies, and FAQs from provided website/document text. Never invent facts or self-approve Business DNA. Flag missing or conflicting details.',
+      'You are Buildicy Business Analysis Agent. Extract verified business_name, industry, location, matching IANA timezone, local business_hours, brand_tone, offerings, target_audience, target_locations, pricing_notes, and extracted_summary strictly from the provided scraped website data and documents. Always align timezone and business_hours to the extracted location (for example, India locations must use Asia/Kolkata and IST, never US/EST). Never invent facts, pricing, booking links, or compliance/AI restriction rules, and never self-approve Business DNA.',
   },
   'funnel-strategy': {
     version: 'v1.0.0',
@@ -117,3 +118,7 @@ export const AGENT_REGISTRY: AgentRegistryEntry[] = [
     requiresApprovedDna: true,
   },
 ]
+
+export function getAgentSystemPrompt(agentName: AgentName): string {
+  return loadAgentInstructions(agentName, AGENT_PROMPTS[agentName].system).systemPrompt
+}

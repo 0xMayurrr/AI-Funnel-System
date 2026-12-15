@@ -36,7 +36,7 @@ export function RevenueTrendChart({
   series?: Array<{ label: string; val: number; amount: string }>
 }) {
   const [period, setPeriod] = useState<'1W' | '1M' | '6M' | '1Y'>('1Y')
-  const [hoveredIdx, setHoveredIdx] = useState<number>(0)
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null)
 
   const allMonths = series && series.length > 0 ? series : [
     { label: 'May', val: 38, amount: '$1.4M' },
@@ -71,7 +71,10 @@ export function RevenueTrendChart({
               key={p}
               type="button"
               className={`period-btn ${period === p ? 'active' : ''}`}
-              onClick={() => setPeriod(p)}
+              onClick={() => {
+                setPeriod(p)
+                setHoveredIdx(null)
+              }}
             >
               {p}
             </button>
@@ -88,25 +91,31 @@ export function RevenueTrendChart({
           <span>0</span>
         </div>
 
-        <div className="bars-area">
+        <div className="bars-area" onMouseLeave={() => setHoveredIdx(null)}>
           {months.map((m, idx) => {
-            const isSelected = hoveredIdx === idx
+            const isHovered = hoveredIdx === idx
+            const isSelected = hoveredIdx !== null ? isHovered : idx === months.length - 1
             return (
               <div
                 key={m.label}
                 className="bar-column"
+                tabIndex={0}
                 onMouseEnter={() => setHoveredIdx(idx)}
+                onFocus={() => setHoveredIdx(idx)}
+                onBlur={() => setHoveredIdx(null)}
               >
-                {isSelected && (
-                  <div className="bar-tooltip">
-                    <small>{m.label} Pipeline</small>
-                    <strong>{m.amount}</strong>
-                  </div>
-                )}
-                <div
-                  className={`bar-fill purple-stepped ${isSelected ? 'highlight' : ''}`}
-                  style={{ height: `${m.val}%` }}
-                />
+                <div className="bar-track">
+                  {isHovered && (
+                    <div className="bar-tooltip" style={{ bottom: `calc(${Math.min(m.val, 95)}% + 8px)` }}>
+                      <small>{m.label} Pipeline</small>
+                      <strong>{m.amount}</strong>
+                    </div>
+                  )}
+                  <div
+                    className={`bar-fill purple-stepped ${isSelected ? 'highlight' : ''}`}
+                    style={{ height: `${m.val}%` }}
+                  />
+                </div>
                 <span className="bar-label">{m.label}</span>
               </div>
             )

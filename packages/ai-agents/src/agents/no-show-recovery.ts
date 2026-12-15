@@ -1,4 +1,7 @@
 import { z } from 'zod'
+import { generateValidated } from '../../../ai-core/src/index.ts'
+import { getAgentSystemPrompt } from '../prompts/registry.ts'
+import { resolveAgentThinkingProfile } from '../policies/thinking.ts'
 import type { AgentContext } from '../types.ts'
 
 export const noShowRecoveryInputSchema = z.object({
@@ -79,6 +82,28 @@ export async function runNoShowRecoveryAgent(
       validationStatus: 'validated',
       inputTokens: 0,
       outputTokens: 0,
+    }
+  }
+
+  if (ctx.provider && ctx.dnaApproved) {
+    try {
+      const res = await generateValidated(ctx.provider, {
+        model: ctx.model,
+        systemPrompt: getAgentSystemPrompt('no-show-recovery'),
+        input: { ...input, businessName, dna: ctx.businessDna ?? null },
+        outputSchema: noShowRecoveryOutputSchema,
+        timeoutMs: 20000,
+        maxRetries: 1,
+        thinking: ctx.thinkingProfile ?? resolveAgentThinkingProfile('no-show-recovery', ctx, input),
+      })
+      return {
+        output: { ...res.output, eligible: true, recovery_status: 'scheduled', recommended_channel: input.channel },
+        validationStatus: 'validated',
+        inputTokens: res.inputTokens ?? 0,
+        outputTokens: res.outputTokens ?? 0,
+      }
+    } catch {
+      // Deterministic fallback
     }
   }
 
