@@ -1,7 +1,7 @@
 import { Suspense, lazy, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  LayoutDashboard, Users, MessageSquare, Calendar, RefreshCw,
+  LayoutDashboard, Users, Calendar, RefreshCw,
   GitBranch, TrendingUp, Building2, Edit3, Bell, Settings,
   Command, Search, CheckCircle2, Lock, Sparkles, ArrowRight,
   PhoneMissed, ExternalLink, X, Check, Plug, Layers, Activity, Plus
@@ -16,7 +16,6 @@ import { PanelSkeleton } from '../components/SkeletonLoader'
 import { api } from '../App'
 
 const ClientWorkflowJourney = lazy(() => import('./ClientWorkflowJourney').then(m => ({ default: m.ClientWorkflowJourney })))
-const WhatsAppChatPanel = lazy(() => import('./WhatsAppChatPanel').then(m => ({ default: m.WhatsAppChatPanel })))
 const BusinessDnaPanel = lazy(() => import('../components/BusinessDnaPanel').then(m => ({ default: m.BusinessDnaPanel })))
 const IntegrationHub = lazy(() => import('../admin/IntegrationHub').then(m => ({ default: m.IntegrationHub })))
 
@@ -53,7 +52,13 @@ type ClientLead = {
   recovery_priority: string
   leakage_status: string
   source: string
+  assigned_agent_id?: string
+  assigned_user_id?: string | null
   assigned_agent_name: string
+  qualification_status?: string
+  preferred_channel?: string
+  archived_at?: string | null
+  is_duplicate?: boolean
   created_at: string
   notes?: string
 }
@@ -70,6 +75,9 @@ export function ClientPortal({
   const qc = useQueryClient()
   const [activeTab, setActiveTab] = useState<ClientTab>('overview')
   const [searchQuery, setSearchQuery] = useState('')
+  const [leadStageFilter, setLeadStageFilter] = useState('')
+  const [leadPage, setLeadPage] = useState(0)
+  const [updatingLeadMeta, setUpdatingLeadMeta] = useState(false)
   const [selectedLeadId, setSelectedLeadId] = useState<string>('')
   const [aptFilter, setAptFilter] = useState<'all' | 'upcoming' | 'completed' | 'missed' | 'rescheduled' | 'cancelled'>('all')
   const [notice, setNotice] = useState('')
@@ -87,8 +95,18 @@ export function ClientPortal({
   })
 
   const leadsQuery = useQuery({
-    queryKey: ['client-leads'],
-    queryFn: () => api<ClientLead[]>('/leads?limit=50'),
+    queryKey: ['client-leads', leadPage, leadStageFilter, searchQuery],
+    queryFn: () => {
+      const params = new URLSearchParams({ limit: '25', offset: String(leadPage * 25) })
+      if (leadStageFilter) params.set('stage', leadStageFilter)
+      if (searchQuery.trim()) params.set('q', searchQuery.trim())
+      return api<ClientLead[]>(`/leads?${params.toString()}`)
+    },
+  })
+
+  const agentsQuery = useQuery({
+    queryKey: ['client-agents'],
+    queryFn: () => api<Array<{ id: string; name: string; role: string }>>('/agents'),
   })
 
   const appointmentsQuery = useQuery({
@@ -219,6 +237,35 @@ export function ClientPortal({
         dna_version: number | null
         created_at: string
       }>>(`/leads/${selectedLead!.id}/evaluations`),
+  })
+
+  const leadActivitiesQuery = useQuery({
+    queryKey: ['lead-activities', selectedLead?.id],
+    enabled: Boolean(selectedLead?.id) && activeTab === 'leads',
+    queryFn: () =>
+      api<Array<{
+        id: string
+        activity_type?: string
+        action?: string
+        details: unknown
+        actor_type?: string
+        actor?: string
+        created_at: string
+      }>>(`/leads/${selectedLead!.id}/activities?limit=25`),
+  })
+
+  const leadAssignmentsQuery = useQuery({
+    queryKey: ['lead-assignments', selectedLead?.id],
+    enabled: Boolean(selectedLead?.id) && activeTab === 'leads',
+    queryFn: () =>
+      api<Array<{
+        id: string
+        assigned_user_id: string | null
+        assigned_agent_id: string | null
+        assignment_source: string
+        reason: string | null
+        created_at: string
+      }>>(`/leads/${selectedLead!.id}/assignments`),
   })
   const filteredLeads = liveLeads.filter(
     l =>
@@ -509,9 +556,40 @@ export function ClientPortal({
         {activeTab === 'leads' && (
           <div className="swift-2col-wide">
             <div className="panel" style={{ padding: '18px' }}>
-              <h2 style={{ margin: '0 0 12px', fontSize: '16px' }}>Qualified &amp; Captured Leads</h2>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '12px', flexWrap: 'wrap' }}>
+                <h2 style={{ margin: 0, fontSize: '16px' }}>Qualified &amp; Captured Leads</h2>
+                <select
+                  aria-label="Filter leads by stage"
+                  value={leadStageFilter}
+                  onChange={e => {
+                    setLeadStageFilter(e.target.value)
+                    setLeadPage(0)
+                  }}
+                  style={{ fontSize: '12px', padding: '5px 8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+                >
+                  <option value="">All Stages</option>
+                  <option value="NEW">New</option>
+                  <option value="CONTACTED">Contacted</option>
+                  <option value="QUALIFYING">In Progress</option>
+                  <option value="QUALIFIED">Qualified</option>
+                  <option value="DISQUALIFIED">Disqualified</option>
+                  <option value="APPOINTMENT_BOOKED">Booked</option>
+                  <option value="VISITED">Attended</option>
+                  <option value="NO_SHOW">No Show</option>
+                  <option value="RECOVERY_FOLLOW_UP">Follow-up Required</option>
+                  <option value="WON">Converted</option>
+                  <option value="LOST">Lost</option>
+                  <option value="ARCHIVED">Archived</option>
+                </select>
+              </div>
+              {leadsQuery.isLoading && <p style={{ fontSize: '12px', color: '#64748b' }}>Loading persisted leads…</p>}
+              {leadsQuery.isError && (
+                <p style={{ fontSize: '12px', color: '#dc2626' }}>
+                  Unable to load leads: {leadsQuery.error instanceof Error ? leadsQuery.error.message : 'Request failed.'}
+                </p>
+              )}
               <div className="ws-cards-list">
-                {filteredLeads.length === 0 && (
+                {!leadsQuery.isLoading && !leadsQuery.isError && filteredLeads.length === 0 && (
                   <p style={{ fontSize: '12px', color: '#64748b', margin: '8px 0' }}>
                     No leads captured yet. Incoming leads stored in your leads database are automatically evaluated and scored against your approved Business DNA.
                   </p>
@@ -534,6 +612,25 @@ export function ClientPortal({
                     </span>
                   </div>
                 ))}
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '12px' }}>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  disabled={leadPage === 0}
+                  onClick={() => setLeadPage(p => Math.max(0, p - 1))}
+                >
+                  Previous
+                </button>
+                <small style={{ color: '#64748b' }}>Page {leadPage + 1}</small>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  disabled={liveLeads.length < 25}
+                  onClick={() => setLeadPage(p => p + 1)}
+                >
+                  Next
+                </button>
               </div>
             </div>
 
@@ -738,6 +835,148 @@ export function ClientPortal({
                     </div>
                   )
                 })()}
+              </div>
+
+              {/* Lifecycle & Ownership Controls */}
+              <div style={{ marginTop: '16px', paddingTop: '14px', borderTop: '1px solid #e2e8f0' }}>
+                <strong style={{ fontSize: '13px', display: 'block', marginBottom: '10px' }}>Lifecycle &amp; Assignment</strong>
+                <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
+                  <label style={{ fontSize: '12px', color: '#475569' }}>
+                    Stage{' '}
+                    <select
+                      aria-label="Update lead lifecycle stage"
+                      disabled={updatingLeadMeta}
+                      value={selectedLead.stage}
+                      onChange={async e => {
+                        const targetStage = e.target.value
+                        setUpdatingLeadMeta(true)
+                        try {
+                          await api(`/leads/${selectedLead.id}/lifecycle`, {
+                            method: 'POST',
+                            body: JSON.stringify({ stage: targetStage, reason: 'Updated in Client Portal' }),
+                          })
+                          qc.invalidateQueries({ queryKey: ['client-leads'] })
+                          qc.invalidateQueries({ queryKey: ['lead-activities', selectedLead.id] })
+                          qc.invalidateQueries({ queryKey: ['client-analytics-overview'] })
+                          setNotice(`Lead stage updated to ${targetStage}`)
+                        } catch (err) {
+                          setNotice(err instanceof Error ? err.message : 'Unable to update lifecycle stage.')
+                        } finally {
+                          setUpdatingLeadMeta(false)
+                        }
+                      }}
+                      style={{ fontSize: '12px', padding: '5px 8px', borderRadius: '6px', border: '1px solid #cbd5e1', marginLeft: '4px' }}
+                    >
+                      <option value="NEW">NEW</option>
+                      <option value="CONTACTED">CONTACTED</option>
+                      <option value="QUALIFYING">QUALIFYING</option>
+                      <option value="QUALIFIED">QUALIFIED</option>
+                      <option value="DISQUALIFIED">DISQUALIFIED</option>
+                      <option value="NURTURE">NURTURE</option>
+                      <option value="APPOINTMENT_BOOKED">APPOINTMENT_BOOKED</option>
+                      <option value="VISITED">VISITED</option>
+                      <option value="NO_SHOW">NO_SHOW</option>
+                      <option value="RECOVERY_FOLLOW_UP">RECOVERY_FOLLOW_UP</option>
+                      <option value="RESCHEDULED">RESCHEDULED</option>
+                      <option value="WON">WON</option>
+                      <option value="LOST">LOST</option>
+                      <option value="ARCHIVED">ARCHIVED</option>
+                    </select>
+                  </label>
+
+                  <label style={{ fontSize: '12px', color: '#475569' }}>
+                    Assign Closer{' '}
+                    <select
+                      aria-label="Assign lead to closer"
+                      disabled={updatingLeadMeta}
+                      value={selectedLead.assigned_agent_id ?? ''}
+                      onChange={async e => {
+                        const agentId = e.target.value || null
+                        setUpdatingLeadMeta(true)
+                        try {
+                          await api(`/leads/${selectedLead.id}/assign`, {
+                            method: 'POST',
+                            body: JSON.stringify({ agent_id: agentId, assignment_source: agentId ? 'manual' : 'unassigned' }),
+                          })
+                          qc.invalidateQueries({ queryKey: ['client-leads'] })
+                          qc.invalidateQueries({ queryKey: ['lead-assignments', selectedLead.id] })
+                          qc.invalidateQueries({ queryKey: ['lead-activities', selectedLead.id] })
+                          setNotice(agentId ? 'Lead assignment updated.' : 'Lead unassigned.')
+                        } catch (err) {
+                          setNotice(err instanceof Error ? err.message : 'Unable to assign lead.')
+                        } finally {
+                          setUpdatingLeadMeta(false)
+                        }
+                      }}
+                      style={{ fontSize: '12px', padding: '5px 8px', borderRadius: '6px', border: '1px solid #cbd5e1', marginLeft: '4px' }}
+                    >
+                      <option value="">Unassigned</option>
+                      {(agentsQuery.data ?? []).map(ag => (
+                        <option key={ag.id} value={ag.id}>{ag.name} ({ag.role})</option>
+                      ))}
+                    </select>
+                  </label>
+
+                  {selectedLead.stage !== 'ARCHIVED' && (
+                    <button
+                      type="button"
+                      className="secondary-button"
+                      disabled={updatingLeadMeta}
+                      onClick={async () => {
+                        setUpdatingLeadMeta(true)
+                        try {
+                          await api(`/leads/${selectedLead.id}/archive`, {
+                            method: 'POST',
+                            body: JSON.stringify({ reason: 'Archived from Client Portal' }),
+                          })
+                          qc.invalidateQueries({ queryKey: ['client-leads'] })
+                          qc.invalidateQueries({ queryKey: ['lead-activities', selectedLead.id] })
+                          setNotice(`Archived ${selectedLead.name}.`)
+                        } catch (err) {
+                          setNotice(err instanceof Error ? err.message : 'Unable to archive lead.')
+                        } finally {
+                          setUpdatingLeadMeta(false)
+                        }
+                      }}
+                    >
+                      Archive Lead
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Activity & Assignment History */}
+              <div style={{ marginTop: '16px', paddingTop: '14px', borderTop: '1px solid #e2e8f0' }}>
+                <strong style={{ fontSize: '13px', display: 'block', marginBottom: '8px' }}>Activity &amp; Assignment History</strong>
+                {leadActivitiesQuery.isLoading ? (
+                  <p style={{ fontSize: '12px', color: '#64748b' }}>Loading activity history…</p>
+                ) : leadActivitiesQuery.isError ? (
+                  <p style={{ fontSize: '12px', color: '#dc2626' }}>Unable to load activity history.</p>
+                ) : !(leadActivitiesQuery.data?.length) ? (
+                  <p style={{ fontSize: '12px', color: '#64748b' }}>No activity history recorded yet.</p>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '12px' }}>
+                    {leadActivitiesQuery.data.slice(0, 8).map(act => (
+                      <div key={act.id} style={{ display: 'flex', justifyContent: 'space-between', padding: '5px 8px', background: '#f8fafc', borderRadius: '6px', gap: '8px' }}>
+                        <span>
+                          <strong>{act.activity_type ?? act.action ?? 'event'}</strong>
+                          {typeof act.details === 'string'
+                            ? ` · ${act.details}`
+                            : act.details && typeof act.details === 'object' && 'reason' in (act.details as Record<string, unknown>) && (act.details as Record<string, unknown>).reason
+                              ? ` · ${String((act.details as Record<string, unknown>).reason)}`
+                              : ''}
+                        </span>
+                        <small style={{ color: '#64748b', whiteSpace: 'nowrap' }}>{new Date(act.created_at).toLocaleString()}</small>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {(leadAssignmentsQuery.data?.length ?? 0) > 0 && (
+                  <div style={{ marginTop: '8px', fontSize: '11px', color: '#475569' }}>
+                    <strong>Assignment History ({leadAssignmentsQuery.data!.length}):</strong>{' '}
+                    Latest via <em>{leadAssignmentsQuery.data![0].assignment_source}</em> on {new Date(leadAssignmentsQuery.data![0].created_at).toLocaleString()}
+                  </div>
+                )}
               </div>
 
               {(tasksQuery.data ?? []).filter(t => t.lead_id === selectedLead.id).length > 0 && (
@@ -1045,7 +1284,11 @@ export function ClientPortal({
         {activeTab === 'performance' && (
           <div className="swift-stack">
             <div className="swift-2col">
-              <RevenueTrendChart title="Funnel Conversion & Revenue Trend" total="$9.7M" growth="+22% vs last month" />
+              <RevenueTrendChart
+                title="Funnel Conversion & Revenue Trend"
+                total={pipelineFormatted}
+                growth={`${totalLeads} leads · ${qualPct}% qualification rate`}
+              />
               <AcquisitionSourcesDonut />
             </div>
 

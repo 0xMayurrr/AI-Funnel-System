@@ -674,8 +674,25 @@ export function BackOffice({
             </div>
 
             <div className="swift-2col">
-              <RevenueTrendChart title="Cross-Workspace Pipeline Recovered" total="$23.5M" growth="+24% vs last month" />
-              <RetentionSegmentedBars title="Agency Show-Up & Recovery Performance" headline="94%" delta="+12% vs last month" />
+              <RevenueTrendChart
+                title="Cross-Workspace Pipeline Recovered"
+                total={(() => {
+                  const total = memoryLeads.reduce((sum: number, l: { budget_numeric?: number }) => sum + (l.budget_numeric ?? 0), 0)
+                  if (total === 0) return `${(leads.data ?? []).length} leads`
+                  return total >= 1_000_000 ? `$${(total / 1_000_000).toFixed(1)}M` : `$${(total / 1000).toFixed(0)}K`
+                })()}
+                growth={`${(leads.data ?? []).length} active leads across ${(workspaces.data ?? []).filter(w => w.status === 'active').length} workspaces`}
+              />
+              <RetentionSegmentedBars
+                title="Agency Show-Up & Recovery Performance"
+                headline={(() => {
+                  const apts = appointments.data ?? []
+                  if (apts.length === 0) return '—'
+                  const attended = apts.filter(a => a.status === 'COMPLETED' || a.status === 'CONFIRMED').length
+                  return `${Math.round((attended / apts.length) * 100)}%`
+                })()}
+                delta={`${(appointments.data ?? []).length} total bookings · ${(appointments.data ?? []).filter(a => a.status === 'NO_SHOW').length} no-shows`}
+              />
             </div>
 
             <div className="panel" style={{ padding: '20px' }}>
