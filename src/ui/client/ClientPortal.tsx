@@ -127,7 +127,7 @@ export function ClientPortal({
 
   const changeRequests = useQuery({
     queryKey: ['client-change-requests'],
-    queryFn: () => api<Array<{ id: string; category: string; title: string; description: string; status: string; priority: string; created_at: string }>>('/change-requests'),
+    queryFn: () => api<Array<{ id: string; category: string; title: string; description: string; status: string; priority: string; admin_notes?: string; resolved_at?: string | null; created_at: string }>>('/change-requests'),
   })
 
   const insightsQuery = useQuery({
@@ -173,11 +173,20 @@ export function ClientPortal({
   const [newFunnelName, setNewFunnelName] = useState('')
   const [newFunnelSlug, setNewFunnelSlug] = useState('')
   const [newFunnelHeadline, setNewFunnelHeadline] = useState('')
+  const [newFunnelDesc, setNewFunnelDesc] = useState('')
+  const [newFunnelFields, setNewFunnelFields] = useState([
+    { key: 'name', label: 'Full Name', type: 'text', required: true },
+    { key: 'email', label: 'Email', type: 'email', required: true },
+    { key: 'phone', label: 'Phone / WhatsApp', type: 'phone', required: false },
+    { key: 'service', label: 'How can we help?', type: 'textarea', required: true },
+    { key: 'consent', label: 'I consent to be contacted.', type: 'checkbox', required: true },
+  ])
   const [showBookModal, setShowBookModal] = useState(false)
   const [bookLeadId, setBookLeadId] = useState('')
   const [bookStart, setBookStart] = useState('')
   const [bookLocation, setBookLocation] = useState('Consultation Call / Office')
   const [leadScoreExplain, setLeadScoreExplain] = useState<Record<string, { score: number; category: string; positive_signals: string[]; risk_signals: string[]; missing_information: string[]; recommended_next_action: string }>>({})
+  const [qualifyingLead, setQualifyingLead] = useState(false)
 
   const funnelsListQuery = useQuery({
     queryKey: ['client-funnels-list'],
@@ -193,6 +202,24 @@ export function ClientPortal({
 
   const liveLeads = leadsQuery.data ?? []
   const selectedLead = liveLeads.find(l => l.id === selectedLeadId) ?? liveLeads[0]
+  const leadEvaluationsQuery = useQuery({
+    queryKey: ['lead-evaluations', selectedLead?.id],
+    enabled: Boolean(selectedLead?.id),
+    queryFn: () =>
+      api<Array<{
+        id: string
+        qualification_status: string
+        classification: string
+        score: number
+        confidence: number
+        score_breakdown: Record<string, number>
+        reasons: string[]
+        missing_information: string[]
+        reasoning_summary: string
+        dna_version: number | null
+        created_at: string
+      }>>(`/leads/${selectedLead!.id}/evaluations`),
+  })
   const filteredLeads = liveLeads.filter(
     l =>
       l.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -271,7 +298,6 @@ export function ClientPortal({
     { id: 'funnels', label: 'Funnels', icon: Layers, badge: funnelsListQuery.data?.length ?? 0 },
     { id: 'campaigns', label: 'Campaigns', icon: Activity, badge: campaignsQuery.data?.length ?? 0 },
     { id: 'leads', label: 'Leads', icon: Users, badge: liveLeads.length },
-    { id: 'conversations', label: 'Conversations', icon: MessageSquare },
     { id: 'appointments', label: 'Bookings', icon: Calendar, badge: appointments.length },
     { id: 'recovery', label: 'Follow-ups & Recovery', icon: RefreshCw },
     { id: 'journey', label: 'AI Journey', icon: GitBranch },
@@ -330,10 +356,10 @@ export function ClientPortal({
           </div>
 
           <div className="swift-user-pill">
-            <span className="swift-avatar">{(sessionStorage.getItem('buildicy_user_email') ?? 'CL').slice(0, 2).toUpperCase()}</span>
+            <span className="swift-avatar">{(sessionStorage.getItem('buildicy_user_email') ?? localStorage.getItem('buildicy_user_email') ?? 'CL').slice(0, 2).toUpperCase()}</span>
             <div>
               <strong>Client Portal</strong>
-              <small>{sessionStorage.getItem('buildicy_user_email') ?? 'client@prestigerealty.com'}</small>
+              <small>{sessionStorage.getItem('buildicy_user_email') ?? localStorage.getItem('buildicy_user_email') ?? 'client@prestigerealty.com'}</small>
             </div>
           </div>
           {onViewWebsite && (
@@ -483,8 +509,13 @@ export function ClientPortal({
         {activeTab === 'leads' && (
           <div className="swift-2col-wide">
             <div className="panel" style={{ padding: '18px' }}>
-              <h2 style={{ margin: '0 0 12px', fontSize: '16px' }}>Qualified & Captured Leads</h2>
+              <h2 style={{ margin: '0 0 12px', fontSize: '16px' }}>Qualified &amp; Captured Leads</h2>
               <div className="ws-cards-list">
+                {filteredLeads.length === 0 && (
+                  <p style={{ fontSize: '12px', color: '#64748b', margin: '8px 0' }}>
+                    No leads captured yet. Incoming leads stored in your leads database are automatically evaluated and scored against your approved Business DNA.
+                  </p>
+                )}
                 {filteredLeads.map(l => (
                   <div
                     key={l.id}
@@ -563,17 +594,23 @@ export function ClientPortal({
                 <button
                   type="button"
                   className="secondary-button"
+                  disabled={qualifyingLead}
                   onClick={async () => {
+                    setQualifyingLead(true)
                     try {
-                      const res = await api<{ classification: string; score: number }>(`/leads/${selectedLead.id}/qualify`, { method: 'POST' })
+                      const res = await api<{ qualification_status?: string; classification: string; score: number; dna_version?: number | null }>(`/leads/${selectedLead.id}/qualify`, { method: 'POST' })
                       qc.invalidateQueries({ queryKey: ['client-leads'] })
-                      setNotice(`AI Qualification: ${res.classification} (${res.score}/100)`)
+                      qc.invalidateQueries({ queryKey: ['lead-evaluations', selectedLead.id] })
+                      const statusLabel = (res.qualification_status ?? res.classification).replace(/_/g, ' ')
+                      setNotice(`AI Qualification: ${statusLabel} (${res.score}/100)${res.dna_version ? ` · DNA v${res.dna_version}` : ''}`)
                     } catch (err) {
                       setNotice(err instanceof Error ? err.message : 'Failed to qualify lead.')
+                    } finally {
+                      setQualifyingLead(false)
                     }
                   }}
                 >
-                  Run AI Qualify
+                  {qualifyingLead ? 'Evaluating…' : 'Run AI Qualify'}
                 </button>
                 <button
                   type="button"
@@ -607,6 +644,100 @@ export function ClientPortal({
                 >
                   Resume AI
                 </button>
+              </div>
+
+              {/* Business DNA Qualification & Evaluation History */}
+              <div style={{ marginTop: '16px', paddingTop: '14px', borderTop: '1px solid #e2e8f0' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
+                  <strong style={{ fontSize: '13px' }}>Business DNA Qualification &amp; Score Breakdown</strong>
+                  {leadEvaluationsQuery.data?.[0] && (
+                    <span className="status-pill pill-purple">
+                      {leadEvaluationsQuery.data[0].dna_version ? `DNA v${leadEvaluationsQuery.data[0].dna_version}` : 'No Approved DNA'}
+                    </span>
+                  )}
+                </div>
+
+                {leadEvaluationsQuery.isLoading ? (
+                  <p style={{ fontSize: '12px', color: '#64748b' }}>Loading evaluation history…</p>
+                ) : leadEvaluationsQuery.isError ? (
+                  <p style={{ fontSize: '12px', color: '#dc2626' }}>Unable to load qualification history.</p>
+                ) : !leadEvaluationsQuery.data?.length ? (
+                  <p style={{ fontSize: '12px', color: '#64748b', background: '#f8fafc', padding: '10px 12px', borderRadius: '8px' }}>
+                    Not yet evaluated against your approved Business DNA. Click <strong>Run AI Qualify</strong> to evaluate and score this lead.
+                  </p>
+                ) : (() => {
+                  const latest = leadEvaluationsQuery.data[0]
+                  const statusTone =
+                    latest.qualification_status === 'qualified'
+                      ? 'pill-green'
+                      : latest.qualification_status === 'disqualified'
+                        ? 'pill-rose'
+                        : 'pill-amber'
+                  const breakdownEntries: Array<[string, number, number]> = [
+                    ['Budget Fit', Number(latest.score_breakdown?.budget_fit ?? 0), 25],
+                    ['Service Fit', Number(latest.score_breakdown?.service_fit ?? 0), 20],
+                    ['Location Fit', Number(latest.score_breakdown?.location_fit ?? 0), 15],
+                    ['Timeline Fit', Number(latest.score_breakdown?.timeline_fit ?? 0), 15],
+                    ['Intent Signals', Number(latest.score_breakdown?.intent_signals ?? 0), 15],
+                    ['Completeness', Number(latest.score_breakdown?.completeness ?? 0), 10],
+                  ]
+                  return (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                      <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                        <span className={`status-pill ${statusTone}`}>
+                          {latest.qualification_status.replace(/_/g, ' ').toUpperCase()}
+                        </span>
+                        <span className="status-pill pill-purple">Score: {latest.score}/100</span>
+                        <span style={{ fontSize: '12px', color: '#64748b' }}>
+                          Confidence: {Math.round((latest.confidence ?? 0) * 100)}%
+                        </span>
+                      </div>
+
+                      <div className="dna-summary-grid">
+                        {breakdownEntries.map(([label, val, max]) => (
+                          <div key={label}>
+                            <small>{label}</small>
+                            <strong>{val} / {max}</strong>
+                          </div>
+                        ))}
+                      </div>
+
+                      {latest.reasons?.length > 0 && (
+                        <div style={{ fontSize: '12px', color: '#334155', background: '#f8fafc', padding: '10px 12px', borderRadius: '8px' }}>
+                          <strong>Qualification Reasons:</strong>
+                          <ul style={{ margin: '6px 0 0 16px', padding: 0 }}>
+                            {latest.reasons.map((r, i) => <li key={i}>{r}</li>)}
+                          </ul>
+                        </div>
+                      )}
+
+                      {latest.missing_information?.length > 0 && (
+                        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center', fontSize: '12px' }}>
+                          <strong style={{ color: '#b45309' }}>Missing Info:</strong>
+                          {latest.missing_information.map(m => (
+                            <span key={m} className="status-pill pill-amber">{m}</span>
+                          ))}
+                        </div>
+                      )}
+
+                      {leadEvaluationsQuery.data.length > 1 && (
+                        <div style={{ fontSize: '12px', color: '#475569' }}>
+                          <strong>Evaluation History ({leadEvaluationsQuery.data.length}):</strong>
+                          <div style={{ marginTop: '6px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                            {leadEvaluationsQuery.data.map(ev => (
+                              <div key={ev.id} style={{ display: 'flex', justifyContent: 'space-between', padding: '4px 8px', background: '#f8fafc', borderRadius: '6px' }}>
+                                <span>
+                                  {ev.qualification_status.replace(/_/g, ' ')} · {ev.score}/100 {ev.dna_version ? `(DNA v${ev.dna_version})` : '(No DNA)'}
+                                </span>
+                                <small style={{ color: '#64748b' }}>{new Date(ev.created_at).toLocaleString()}</small>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )
+                })()}
               </div>
 
               {(tasksQuery.data ?? []).filter(t => t.lead_id === selectedLead.id).length > 0 && (
@@ -653,60 +784,6 @@ export function ClientPortal({
             ) : (
               <div className="panel" style={{ padding: '20px', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#94a3b8' }}>
                 <span>Select a lead to view details</span>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* 3. CONVERSATIONS */}
-        {activeTab === 'conversations' && (
-          <div className="swift-stack">
-            <div className="panel" style={{ padding: '14px 18px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-              <div>
-                <strong>Active Lead: {selectedLead?.name ?? 'Select a lead'}</strong>{selectedLead && ` (${selectedLead.budget})`}
-                <span className="status-pill pill-amber" style={{ marginLeft: '10px' }}>
-                  {canWhatsApp ? 'WhatsApp AI Enabled (Demo Simulation)' : 'Web & Email Only (Upgrade to Growth for WhatsApp AI)'}
-                </span>
-              </div>
-              <select value={selectedLead?.id ?? ''} onChange={e => setSelectedLeadId(e.target.value)}>
-                {liveLeads.map(l => <option key={l.id} value={l.id}>{l.name} — {l.budget}</option>)}
-              </select>
-            </div>
-
-            {!selectedLead ? (
-              <div className="panel" style={{ padding: '24px', textAlign: 'center', color: '#94a3b8' }}>
-                Select a lead from the Leads tab to open their conversation.
-              </div>
-            ) : canWhatsApp ? (
-              <Suspense fallback={<PanelSkeleton rows={4} title="Loading conversation" />}>
-                <WhatsAppChatPanel
-                  lead={{
-                    id: selectedLead!.id,
-                    name: selectedLead!.name,
-                    email: selectedLead!.email,
-                    phone: selectedLead!.phone,
-                    company: selectedLead!.company,
-                    service: selectedLead!.service,
-                    budget: selectedLead!.budget,
-                    status: (['new', 'qualified', 'unqualified', 'contacted', 'booked'].includes(selectedLead!.status)
-                      ? selectedLead!.status
-                      : 'qualified') as 'new' | 'qualified' | 'unqualified' | 'contacted' | 'booked',
-                    source: selectedLead!.source,
-                    created_at: selectedLead!.created_at,
-                    verifiedBuyer: (selectedLead!.recovery_score ?? 0) >= 80,
-                  }}
-                  onRequestAgencyChange={() => setActiveTab('request_changes')}
-                />
-              </Suspense>
-            ) : (
-              <div className="panel" style={{ padding: '24px' }}>
-                <div className="entitlement-lock">
-                  <Lock size={20} />
-                  <div>
-                    <strong>WhatsApp AI Two-Way Conversations require Growth or Scale</strong>
-                    <p>Your current workspace is on the Starter package. Request a package upgrade via Buildicy Admin to activate WhatsApp AI & AI Voice Receptionist.</p>
-                  </div>
-                </div>
               </div>
             )}
           </div>
@@ -1075,7 +1152,10 @@ export function ClientPortal({
         {/* 8. BUSINESS PROFILE (Business DNA) */}
         {activeTab === 'business_profile' && (
           <Suspense fallback={<PanelSkeleton rows={6} title="Loading Business DNA" />}>
-            <BusinessDnaPanel mode="client" />
+            <BusinessDnaPanel
+              mode="client"
+              workspaceId={sessionStorage.getItem('buildicy_workspace_id') ?? localStorage.getItem('buildicy_workspace_id') ?? undefined}
+            />
           </Suspense>
         )}
 
@@ -1083,7 +1163,7 @@ export function ClientPortal({
         {activeTab === 'integrations' && (
           <div className="swift-stack">
             <Suspense fallback={<PanelSkeleton rows={4} title="Loading Integrations" />}>
-              <IntegrationHub workspaceId={sessionStorage.getItem('buildicy_workspace_id') || '00000000-0000-4000-8000-000000000001'} />
+              <IntegrationHub workspaceId={sessionStorage.getItem('buildicy_workspace_id') ?? localStorage.getItem('buildicy_workspace_id') ?? '00000000-0000-4000-8000-000000000001'} />
             </Suspense>
             <div className="panel" style={{ padding: '20px' }}>
               <h3 style={{ margin: '0 0 8px', fontSize: '15px' }}>Calendar & Email Provider Status</h3>
@@ -1116,11 +1196,12 @@ export function ClientPortal({
                 <tbody>
                   {(funnelsListQuery.data ?? []).map(f => {
                     const m = (funnelsAnalyticsQuery.data ?? []).find(x => x.id === f.id)
+                    const analyticsRow = (funnelsAnalyticsQuery.data ?? []).find(x => x.slug === f.slug)
                     return (
                       <tr key={f.id}>
-                        <td><strong>{f.name}</strong><div style={{ fontSize: '11px', color: '#64748b' }}>{f.headline}</div></td>
+                        <td><strong>{f.name}</strong><div style={{ fontSize: '11px', color: '#64748b' }}>{f.headline || analyticsRow?.name || <span style={{ color: '#94a3b8' }}>No headline set</span>}</div></td>
                         <td><code>/public/{f.slug}</code></td>
-                        <td style={{ fontSize: '12px' }}>{m ? `${m.views} views · ${m.submissions} leads (${m.conversionRate}%)` : '—'}</td>
+                        <td style={{ fontSize: '12px' }}>{analyticsRow ? `${analyticsRow.views} views · ${analyticsRow.submissions} leads (${analyticsRow.conversionRate}%)` : m ? `${m.views} views · ${m.submissions} leads (${m.conversionRate}%)` : '—'}</td>
                         <td><span className={`status-pill ${f.status === 'published' ? 'pill-green' : 'pill-amber'}`}>{f.status}</span></td>
                         <td>
                           <div style={{ display: 'flex', gap: '6px' }}>
@@ -1140,6 +1221,20 @@ export function ClientPortal({
                             <a href={`/public/${f.slug}`} target="_blank" rel="noreferrer" className="secondary-button" style={{ fontSize: '11px', padding: '4px 8px', textDecoration: 'none' }}>
                               Preview
                             </a>
+                            <button
+                              type="button"
+                              className="secondary-button"
+                              style={{ fontSize: '11px', padding: '4px 8px', color: '#ef4444', borderColor: '#ef4444' }}
+                              onClick={async () => {
+                                if (!confirm(`Delete "${f.name}"? This cannot be undone.`)) return
+                                await api(`/funnels/${f.id}`, { method: 'DELETE' })
+                                qc.invalidateQueries({ queryKey: ['client-funnels-list'] })
+                                qc.invalidateQueries({ queryKey: ['client-funnels-analytics'] })
+                                setNotice('Funnel deleted.')
+                              }}
+                            >
+                              Delete
+                            </button>
                           </div>
                         </td>
                       </tr>
@@ -1284,12 +1379,19 @@ export function ClientPortal({
               <h2 style={{ margin: '0 0 12px', fontSize: '16px' }}>Submitted Requests</h2>
               <div className="ws-cards-list">
                 {(changeRequests.data ?? []).map(cr => (
-                  <div key={cr.id} className="ws-manage-card">
-                    <div>
-                      <strong>{cr.title}</strong>
-                      <p style={{ margin: '4px 0 0', fontSize: '12px', color: '#475569' }}>{cr.description}</p>
+                  <div key={cr.id} className="ws-manage-card" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '8px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px' }}>
+                      <div>
+                        <strong>{cr.title}</strong>
+                        <p style={{ margin: '4px 0 0', fontSize: '12px', color: '#475569' }}>{cr.description}</p>
+                      </div>
+                      <span className={`status-pill ${cr.status === 'completed' ? 'pill-green' : cr.status === 'declined' ? 'pill-rose' : 'pill-amber'}`}>{cr.status}</span>
                     </div>
-                    <span className={`status-pill ${cr.status === 'completed' ? 'pill-green' : 'pill-amber'}`}>{cr.status}</span>
+                    {cr.admin_notes && (
+                      <div style={{ fontSize: '12px', color: '#0f172a', background: '#f8fafc', padding: '8px 10px', borderRadius: '8px', borderLeft: '3px solid #6366f1' }}>
+                        <strong>Buildicy Response:</strong> {cr.admin_notes}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -1412,20 +1514,24 @@ export function ClientPortal({
                       name: newFunnelName,
                       slug: newFunnelSlug || newFunnelName.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
                       headline: newFunnelHeadline || newFunnelName,
-                      description: 'Submit your details and our AI assistant will qualify and schedule your consultation.',
-                      fields: [
-                        { key: 'name', label: 'Full Name', type: 'text', required: true, position: 0 },
-                        { key: 'email', label: 'Email', type: 'email', required: true, position: 1 },
-                        { key: 'service', label: 'How can we help?', type: 'textarea', required: true, position: 2 },
-                        { key: 'consent', label: 'I consent to be contacted.', type: 'checkbox', required: true, position: 3 },
-                      ],
+                      description: newFunnelDesc || 'Submit your details and our AI assistant will qualify and schedule your consultation.',
+                      fields: newFunnelFields.map((f, i) => ({ ...f, position: i })),
                     }),
                   })
                   qc.invalidateQueries({ queryKey: ['client-funnels-list'] })
+                  qc.invalidateQueries({ queryKey: ['client-funnels-analytics'] })
                   setShowCreateFunnel(false)
                   setNewFunnelName('')
                   setNewFunnelSlug('')
                   setNewFunnelHeadline('')
+                  setNewFunnelDesc('')
+                  setNewFunnelFields([
+                    { key: 'name', label: 'Full Name', type: 'text', required: true },
+                    { key: 'email', label: 'Email', type: 'email', required: true },
+                    { key: 'phone', label: 'Phone / WhatsApp', type: 'phone', required: false },
+                    { key: 'service', label: 'How can we help?', type: 'textarea', required: true },
+                    { key: 'consent', label: 'I consent to be contacted.', type: 'checkbox', required: true },
+                  ])
                   setNotice('Funnel created as draft. Click Publish to make it live.')
                 } catch (err) {
                   setNotice(err instanceof Error ? err.message : 'Failed to create funnel.')
@@ -1435,12 +1541,58 @@ export function ClientPortal({
               <label>Funnel Name
                 <input required value={newFunnelName} onChange={e => setNewFunnelName(e.target.value)} placeholder="e.g. Consultation Intake" />
               </label>
-              <label>URL Slug
+              <label>URL Slug (/public/[slug])
                 <input value={newFunnelSlug} onChange={e => setNewFunnelSlug(e.target.value)} placeholder="consultation-intake" />
               </label>
               <label>Headline
-                <input value={newFunnelHeadline} onChange={e => setNewFunnelHeadline(e.target.value)} placeholder="Book your consultation" />
+                <input value={newFunnelHeadline} onChange={e => setNewFunnelHeadline(e.target.value)} placeholder="Book your free consultation" />
               </label>
+              <label>Description
+                <textarea rows={2} value={newFunnelDesc} onChange={e => setNewFunnelDesc(e.target.value)} placeholder="Tell us what you need and we'll get back to you." />
+              </label>
+              <div style={{ marginTop: '12px' }}>
+                <strong style={{ fontSize: '13px' }}>Form Fields</strong>
+                <p style={{ fontSize: '12px', color: '#64748b', margin: '4px 0 8px' }}>These are the questions prospects will fill in on your public form.</p>
+                {newFunnelFields.map((f, i) => (
+                  <div key={i} style={{ display: 'flex', gap: '6px', alignItems: 'center', marginBottom: '6px', flexWrap: 'wrap' }}>
+                    <input
+                      value={f.label}
+                      onChange={e => setNewFunnelFields(prev => prev.map((x, idx) => idx === i ? { ...x, label: e.target.value } : x))}
+                      placeholder="Field label"
+                      style={{ flex: 2, minWidth: '120px', padding: '5px 8px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '12px' }}
+                    />
+                    <select
+                      value={f.type}
+                      onChange={e => setNewFunnelFields(prev => prev.map((x, idx) => idx === i ? { ...x, type: e.target.value } : x))}
+                      style={{ padding: '5px 8px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '12px' }}
+                    >
+                      <option value="text">Text</option>
+                      <option value="email">Email</option>
+                      <option value="phone">Phone</option>
+                      <option value="textarea">Long Text</option>
+                      <option value="select">Dropdown</option>
+                      <option value="checkbox">Checkbox</option>
+                    </select>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '12px', cursor: 'pointer' }}>
+                      <input type="checkbox" checked={f.required} onChange={e => setNewFunnelFields(prev => prev.map((x, idx) => idx === i ? { ...x, required: e.target.checked } : x))} />
+                      Required
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setNewFunnelFields(prev => prev.filter((_, idx) => idx !== i))}
+                      style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#dc2626', fontSize: '16px', lineHeight: 1 }}
+                    >×</button>
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  className="secondary-button"
+                  style={{ fontSize: '12px', marginTop: '4px' }}
+                  onClick={() => setNewFunnelFields(prev => [...prev, { key: `field_${prev.length}`, label: '', type: 'text', required: false }])}
+                >
+                  + Add Field
+                </button>
+              </div>
               <div className="modal-actions">
                 <button type="button" className="secondary-button" onClick={() => setShowCreateFunnel(false)}>Cancel</button>
                 <button type="submit" className="site-btn-primary">Create Draft Funnel</button>

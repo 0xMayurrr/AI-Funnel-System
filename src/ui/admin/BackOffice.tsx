@@ -3,7 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   Command, Plus, Check, X, Building2, Rocket, Inbox, Brain,
   TrendingUp, Activity, Layers, Calendar, Plug,
-  CreditCard, Shield, Server, MessageSquare, Users, RefreshCw, ExternalLink
+  CreditCard, Shield, Server, MessageSquare, Users, RefreshCw, ExternalLink, Bell
 } from 'lucide-react'
 import { RevenueTrendChart, RetentionSegmentedBars } from '../components/Charts'
 import { PanelSkeleton } from '../components/SkeletonLoader'
@@ -125,6 +125,7 @@ type AdminTab =
   | 'appointments_recovery'
   | 'integrations'
   | 'change_requests'
+  | 'admin_notifications'
   | 'billing_team'
   | 'system_health'
 
@@ -137,7 +138,7 @@ export function BackOffice({
 }) {
   const qc = useQueryClient()
   const [activeTab, setActiveTab] = useState<AdminTab>('overview')
-  const [selectedWsId, setSelectedWsId] = useState('00000000-0000-4000-8000-000000000001')
+  const [selectedWsId, setSelectedWsId] = useState('')
   const [showCreateWs, setShowCreateWs] = useState(false)
   const [wsName, setWsName] = useState('')
   const [wsSlug, setWsSlug] = useState('')
@@ -148,6 +149,10 @@ export function BackOffice({
   const [ownerEmail, setOwnerEmail] = useState('')
   const [ownerPassword, setOwnerPassword] = useState('')
   const [deleteWs, setDeleteWs] = useState<WorkspaceItem | null>(null)
+  const [editWs, setEditWs] = useState<WorkspaceItem | null>(null)
+  const [editWsName, setEditWsName] = useState('')
+  const [editWsSlug, setEditWsSlug] = useState('')
+  const [editWsIsDemo, setEditWsIsDemo] = useState(false)
   const [setupFunnelWs, setSetupFunnelWs] = useState<WorkspaceItem | null>(null)
   const [funnelName, setFunnelName] = useState('Miami Luxury Waterfront Villa Funnel')
   const [funnelSlug, setFunnelSlug] = useState('luxury-villa-inquiry')
@@ -176,26 +181,31 @@ export function BackOffice({
 
   const funnels = useQuery({
     queryKey: ['admin-funnels', selectedWsId],
+    enabled: Boolean(selectedWsId),
     queryFn: () => api<Array<{ id: string; name: string; slug: string; status: string; headline: string }>>('/funnels', { headers: { 'X-Workspace-Id': selectedWsId } }),
   })
 
   const funnelAnalytics = useQuery({
     queryKey: ['admin-funnel-analytics', selectedWsId],
+    enabled: Boolean(selectedWsId),
     queryFn: () => api<FunnelMetricItem[]>('/analytics/funnels', { headers: { 'X-Workspace-Id': selectedWsId } }),
   })
 
   const leads = useQuery({
     queryKey: ['admin-leads', selectedWsId],
+    enabled: Boolean(selectedWsId),
     queryFn: () => api<Array<{ id: string; name: string; company: string; status: string; stage?: string; recovery_score?: number; source: string; budget?: string; assigned_agent_name?: string }>>('/leads', { headers: { 'X-Workspace-Id': selectedWsId } }),
   })
 
   const agents = useQuery({
     queryKey: ['admin-agents', selectedWsId],
+    enabled: Boolean(selectedWsId),
     queryFn: () => api<AgentItem[]>('/agents', { headers: { 'X-Workspace-Id': selectedWsId } }),
   })
 
   const appointments = useQuery({
     queryKey: ['admin-appointments', selectedWsId],
+    enabled: Boolean(selectedWsId),
     queryFn: () => api<Array<{ id: string; lead_id: string; lead_name?: string; agent_id: string; agent_name?: string; property_id?: string; start_time?: string; scheduled_at?: string; status: string; location?: string }>>('/appointments', { headers: { 'X-Workspace-Id': selectedWsId } }),
   })
 
@@ -206,6 +216,7 @@ export function BackOffice({
 
   const onboardingStatus = useQuery({
     queryKey: ['admin-onboarding-status', selectedWsId],
+    enabled: Boolean(selectedWsId),
     queryFn: () => api<{ completion_pct: number; steps: Array<{ id: string; name: string; completed: boolean; required: boolean }> }>('/onboarding/status', { headers: { 'X-Workspace-Id': selectedWsId } }),
   })
 
@@ -213,6 +224,12 @@ export function BackOffice({
     queryKey: ['admin-change-requests'],
     queryFn: () => api<ChangeRequest[]>('/admin/change-requests'),
   })
+
+  const adminNotifications = useQuery({
+    queryKey: ['admin-notifications'],
+    queryFn: () => api<Array<{ id: string; workspace_id: string; type: string; title: string; body: string; read: boolean; created_at: string }>>('/admin/notifications'),
+  })
+  const unreadAdminNotifs = (adminNotifications.data ?? []).filter(n => !n.read).length
 
   const growthConfigQuery = useQuery({
     queryKey: ['ai-growth-config', selectedWsId],
@@ -224,13 +241,22 @@ export function BackOffice({
     if (growthConfigQuery.data) setAiDraft(growthConfigQuery.data)
   }, [growthConfigQuery.data])
 
+  useEffect(() => {
+    if (!selectedWsId && workspaces.data && workspaces.data.length > 0) {
+      const prod = workspaces.data.find(w => !w.is_demo) ?? workspaces.data[0]
+      setSelectedWsId(prod.id)
+    }
+  }, [workspaces.data, selectedWsId])
+
   const billingUsage = useQuery({
     queryKey: ['admin-billing-usage', selectedWsId],
-    queryFn: () => api<BillingUsageData>(`/billing/usage?workspace_id=${selectedWsId}`),
+    enabled: Boolean(selectedWsId),
+    queryFn: () => api<BillingUsageData>(`/billing/usage?workspace_id=${selectedWsId}`, { headers: { 'X-Workspace-Id': selectedWsId } }),
   })
 
   const teamMembers = useQuery({
     queryKey: ['admin-team-members', selectedWsId],
+    enabled: Boolean(selectedWsId),
     queryFn: () => api<Array<{ id: string; name: string; email: string; role: string }>>('/team', { headers: { 'X-Workspace-Id': selectedWsId } }),
   })
 
@@ -273,6 +299,7 @@ export function BackOffice({
 
   const waStatus = useQuery({
     queryKey: ['wa-status', selectedWsId],
+    enabled: Boolean(selectedWsId),
     queryFn: () => api<{ configured: boolean; status: string; provider: string }>('/integrations/whatsapp/status', { headers: { 'X-Workspace-Id': selectedWsId } }),
   })
 
@@ -531,6 +558,7 @@ export function BackOffice({
     { id: 'appointments_recovery', label: 'Bookings & Recovery', icon: Calendar, badge: appointments.data?.length ?? 0 },
     { id: 'integrations', label: 'Integrations Status', icon: Plug },
     { id: 'change_requests', label: 'Client Change Queue', icon: Inbox, badge: changeRequests.data?.filter(c => c.status === 'pending').length ?? 0 },
+    { id: 'admin_notifications', label: 'Notifications', icon: Bell, badge: unreadAdminNotifs || undefined },
     { id: 'billing_team', label: 'Usage, Billing & Roles', icon: CreditCard },
     { id: 'system_health', label: 'System & Webhook Logs', icon: Server },
   ]
@@ -601,6 +629,10 @@ export function BackOffice({
             <p className="swift-page-sub">Configure client Business DNA, publish funnels, manage packages, and monitor AI Growth Systems.</p>
           </div>
           <div className="swift-topbar-actions">
+            <button type="button" className="icon-bell-btn" onClick={() => setActiveTab('admin_notifications')} title="Admin Notifications">
+              <Bell size={16} />
+              {unreadAdminNotifs > 0 && <span className="notif-dot">{unreadAdminNotifs}</span>}
+            </button>
             <span className="status-pill pill-purple">SuperAdmin Mode</span>
             <button type="button" className="site-btn-primary" onClick={() => setShowCreateWs(true)}>
               <Plus size={15} /> New Client Workspace
@@ -715,6 +747,18 @@ export function BackOffice({
                         <option value="growth">Growth — Funnel + AI Concierge</option>
                         <option value="scale">Scale — AI Growth Intelligence</option>
                       </select>
+                      <button
+                        type="button"
+                        className="secondary-button"
+                        onClick={() => {
+                          setEditWs(ws)
+                          setEditWsName(ws.name)
+                          setEditWsSlug(ws.slug)
+                          setEditWsIsDemo(Boolean(ws.is_demo))
+                        }}
+                      >
+                        Edit
+                      </button>
                       <button type="button" className="secondary-button" onClick={() => setCreateOwnerWs(ws)}>
                         <Users size={14} /> Create Client Login
                       </button>
@@ -1368,6 +1412,45 @@ export function BackOffice({
           </div>
         )}
 
+        {/* 9B. ADMIN NOTIFICATIONS */}
+        {activeTab === 'admin_notifications' && (
+          <div className="panel" style={{ padding: '20px' }}>
+            <h2 style={{ margin: '0 0 14px', fontSize: '16px' }}>Platform &amp; Client Notifications</h2>
+            <div className="ws-cards-list">
+              {(adminNotifications.data ?? []).length === 0 && (
+                <p style={{ fontSize: '13px', color: '#64748b' }}>No notifications recorded yet.</p>
+              )}
+              {(adminNotifications.data ?? []).map(n => (
+                <div key={n.id} className="ws-manage-card">
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      {!n.read && <span className="status-pill pill-purple">NEW</span>}
+                      <strong>{n.title}</strong>
+                    </div>
+                    <p style={{ margin: '4px 0 0', fontSize: '13px', color: '#475569' }}>{n.body}</p>
+                  </div>
+                  {!n.read && (
+                    <button
+                      type="button"
+                      className="secondary-button"
+                      onClick={async () => {
+                        try {
+                          await api(`/admin/notifications/${n.id}/read`, { method: 'POST' })
+                          qc.invalidateQueries({ queryKey: ['admin-notifications'] })
+                        } catch {
+                          setNotice('Unable to mark notification as read.')
+                        }
+                      }}
+                    >
+                      <Check size={14} /> Mark Read
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* 10. BILLING, USAGE & TEAM ROLES */}
         {activeTab === 'billing_team' && (
           <div className="swift-2col">
@@ -1617,6 +1700,53 @@ export function BackOffice({
               <div className="modal-actions">
                 <button type="button" className="secondary-button" onClick={() => setCreateOwnerWs(null)}>Cancel</button>
                 <button type="submit" className="site-btn-primary">Create Client Login</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Workspace Modal */}
+      {editWs && (
+        <div className="modal-backdrop">
+          <div className="modal-card">
+            <h3>Edit Workspace: {editWs.name}</h3>
+            <form
+              onSubmit={async e => {
+                e.preventDefault()
+                try {
+                  await api(`/admin/workspaces/${editWs.id}`, {
+                    method: 'PATCH',
+                    body: JSON.stringify({
+                      name: editWsName.trim(),
+                      slug: editWsSlug.trim(),
+                      is_demo: editWsIsDemo,
+                    }),
+                  })
+                  qc.invalidateQueries({ queryKey: ['admin-workspaces'] })
+                  qc.invalidateQueries({ queryKey: ['admin-client-health'] })
+                  setNotice(`Workspace ${editWsName.trim()} updated.`)
+                  setEditWs(null)
+                } catch (err) {
+                  setNotice(err instanceof Error ? err.message : 'Failed to update workspace.')
+                }
+              }}
+            >
+              <label>Workspace Name
+                <input required value={editWsName} onChange={e => setEditWsName(e.target.value)} />
+              </label>
+              <label>URL Slug
+                <input required pattern="[a-z0-9]+(-[a-z0-9]+)*" value={editWsSlug} onChange={e => setEditWsSlug(e.target.value)} />
+              </label>
+              <label>Environment Type
+                <select value={editWsIsDemo ? 'demo' : 'production'} onChange={e => setEditWsIsDemo(e.target.value === 'demo')}>
+                  <option value="production">Production Client Workspace</option>
+                  <option value="demo">Demo Workspace (Simulated &amp; Isolated)</option>
+                </select>
+              </label>
+              <div className="modal-actions">
+                <button type="button" className="secondary-button" onClick={() => setEditWs(null)}>Cancel</button>
+                <button type="submit" className="site-btn-primary">Save Changes</button>
               </div>
             </form>
           </div>

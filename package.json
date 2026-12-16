@@ -9,7 +9,8 @@
     "dev:api": "node --env-file-if-exists=.env --import tsx --watch worker/src/index.ts",
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b --pretty",
-    "test": "node --import tsx --test tests/api.test.ts tests/contracts.test.ts tests/workflow.test.ts tests/recovery_platform.test.ts tests/growth_systems.test.ts tests/security_and_e2e.test.ts tests/schema_repair.test.ts tests/agents_and_automations.test.ts tests/deep_verification.test.ts tests/workspace_lifecycle.test.ts",
+    "test": "node --import tsx --test tests/phase1_core_platform.test.ts tests/phase2_dna_qualification.test.ts tests/api.test.ts tests/contracts.test.ts tests/workflow.test.ts tests/recovery_platform.test.ts tests/growth_systems.test.ts tests/security_and_e2e.test.ts tests/schema_repair.test.ts tests/agents_and_automations.test.ts tests/deep_verification.test.ts tests/workspace_lifecycle.test.ts",
+    "test:e2e": "playwright test",
     "start": "node --env-file-if-exists=.env --import tsx worker/src/index.ts"
   },
   "dependencies": {
@@ -24,6 +25,7 @@
     "zod": "^4.1.5"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.0",
     "@types/node": "^26.6.6",
     "@types/react": "^19.1.12",
     "@types/react-dom": "^19.1.9",

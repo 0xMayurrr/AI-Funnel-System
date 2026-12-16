@@ -25,8 +25,12 @@ export async function supabaseRequest<T>(env: SupabaseEnv, token: string | undef
   const raw = await response.text()
   const payload = raw ? JSON.parse(raw) as unknown : null
   if (!response.ok) {
-    const detail = payload as { message?: string; details?: string; code?: string } | null
-    throw new SupabaseHttpError(detail?.message ?? detail?.details ?? 'Database request failed.', response.status, detail?.code)
+    const detail = payload as { message?: string; details?: string; msg?: string; error_description?: string; code?: string; error_code?: string } | null
+    throw new SupabaseHttpError(
+      detail?.message ?? detail?.details ?? detail?.msg ?? detail?.error_description ?? 'Database request failed.',
+      response.status,
+      detail?.code ?? detail?.error_code
+    )
   }
   return payload as T
 }
@@ -41,16 +45,54 @@ export async function supabaseServiceRequest<T>(env:PrivilegedEnv,path:string,in
   return payload as T
 }
 
+export async function supabaseStorageRequest(
+  env: SupabaseEnv,
+  token: string,
+  path: string,
+  init?: RequestInit
+): Promise<Response> {
+  const response = await fetch(`${base(env)}${path}`, {
+    ...init,
+    headers: {
+      apikey: env.SUPABASE_ANON_KEY!,
+      Authorization: `Bearer ${token}`,
+      ...init?.headers,
+    },
+  })
+  if (!response.ok) {
+    const raw = await response.text().catch(() => '')
+    let message = 'Storage request failed.'
+    try {
+      const parsed = JSON.parse(raw) as { message?: string; error?: string }
+      message = parsed.message ?? parsed.error ?? message
+    } catch {
+      if (raw) message = raw
+    }
+    throw new SupabaseHttpError(message, response.status, 'STORAGE_ERROR')
+  }
+  return response
+}
+
 export async function workspaceActor(c: Context<{ Bindings: SupabaseEnv }>, permission?: string, moduleCode?: string): Promise<WorkspaceActor> {
   const env: SupabaseEnv = { ...(c.env ?? {}), ...(typeof process !== 'undefined' ? (process.env as SupabaseEnv) : {}) }
   const authorization = c.req.header('Authorization')
   const token = authorization?.match(/^Bearer\s+(.+)$/i)?.[1]
   if (!token) throw new SupabaseHttpError('Sign in to continue.', 401, 'AUTH_REQUIRED')
-  const user = await supabaseRequest<{ id: string }>(env, token, '/auth/v1/user')
-  const memberships = await supabaseRequest<Array<{ workspace_id: string; role_id: string; status: string; roles?: { code: string } | { code: string }[] }>>(env, token, `/rest/v1/workspace_memberships?select=workspace_id,role_id,status,roles!workspace_memberships_role_id_fkey(code)&profile_id=eq.${encodeURIComponent(user.id)}&status=eq.active&order=created_at.asc`)
-  const requestedWorkspace = c.req.header('X-Workspace-Id')
+  const user = await supabaseRequest<{ id: string }>(env, token, '/auth/v1/user').catch((err) => {
+    const status = (err as { status?: number })?.status
+    if (status === 401 || status === 403) {
+      throw new SupabaseHttpError('Your session has expired. Please sign in again.', 401, 'AUTH_REQUIRED')
+    }
+    throw err
+  })
+  const memberships = await supabaseRequest<Array<{ workspace_id: string; role_id: string; status: string; roles?: { code: string } | { code: string }[]; workspaces?: { status: string } | { status: string }[] }>>(env, token, `/rest/v1/workspace_memberships?select=workspace_id,role_id,status,roles!workspace_memberships_role_id_fkey(code),workspaces!workspace_memberships_workspace_id_fkey(status)&profile_id=eq.${encodeURIComponent(user.id)}&status=eq.active&order=created_at.asc`)
+  const requestedWorkspace = c.req.header('X-Workspace-Id') || c.req.query('workspace_id')
   const membership = requestedWorkspace ? memberships.find((item) => item.workspace_id === requestedWorkspace) : memberships.length === 1 ? memberships[0] : undefined
   if (!membership) throw new SupabaseHttpError(memberships.length > 1 ? 'Select a workspace to continue.' : 'Create a workspace to continue.', 403, memberships.length > 1 ? 'WORKSPACE_REQUIRED' : 'WORKSPACE_MISSING')
+  const wsInfo = Array.isArray(membership.workspaces) ? membership.workspaces[0] : membership.workspaces
+  if (wsInfo?.status === 'suspended') {
+    throw new SupabaseHttpError('This workspace is currently suspended.', 403, 'WORKSPACE_SUSPENDED')
+  }
   const roles = Array.isArray(membership.roles) ? membership.roles[0] : membership.roles
   const role = roles?.code ?? 'unknown'
   if (moduleCode) {

@@ -22,11 +22,17 @@ import {
 } from '../../packages/contracts/src/index.ts'
 import { moduleRegistry } from '../../packages/platform/src/modules.ts'
 import { BUILDICY_PACKAGES, getPackageEntitlements, hasPackageFeature, normalizePackageCode } from '../../packages/platform/src/packages.ts'
-import { analyzeBusinessDna, type BusinessDnaRecord } from '../../packages/platform/src/business-dna.ts'
+import { analyzeBusinessDna, type BusinessDnaRecord, type BusinessDnaVersionSnapshot } from '../../packages/platform/src/business-dna.ts'
 import { DEFAULT_GROWTH_ENGINE_CONFIG, executeGrowthGraph, type GrowthEngineConfig } from '../../packages/ai-core/src/growth-engine.ts'
-import { configured, isDemoMode, query, supabaseAuth, supabaseRequest, supabaseServiceRequest, SupabaseHttpError, workspaceActor, type SupabaseEnv } from './supabase.ts'
+import {
+  evaluateLeadWithBusinessDna,
+  parseBudgetAmount,
+  parseTimelineDays,
+  type ApprovedDnaResolution,
+} from '../../packages/ai-core/src/dna-qualification.ts'
+import { configured, isDemoMode, query, supabaseAuth, supabaseRequest, supabaseServiceRequest, supabaseStorageRequest, SupabaseHttpError, workspaceActor, type SupabaseEnv } from './supabase.ts'
 import { type AIProviderEnv } from '../../packages/ai-core/src/index.ts'
-import { executeAgent, runLeadPipelineGraph } from '../../packages/ai-agents/src/index.ts'
+import { executeAgent } from '../../packages/ai-agents/src/index.ts'
 import { createAIProvider, hasConfiguredAIProvider, maybeCreateAIProvider, resolveAIProviderCredentials } from './ai-provider.ts'
 import { scrapeWebsiteContent, type ScraperEnv } from './website-scraper.ts'
 import {
@@ -39,6 +45,10 @@ import {
 import { assertLeadStageTransition, calculateRecoveryScore, detectLeadLeakage } from '../../packages/workflow-core/src/index.ts'
 import { sendMetaWhatsAppMessage, syncLeadToAllConfiguredCRMs, type IntegrationsEnv } from './integrations.ts'
 import { createPlatformRoutes } from './platform-routes.ts'
+import { resolveApprovedBusinessDnaSnapshot } from './dna-snapshot.ts'
+import { persistQualificationEvaluation, type MemoryQualificationRecord } from './qualification-store.ts'
+import { getRequestId, logEvent, requestCorrelationMiddleware } from './logger.ts'
+import { createRateLimitMiddleware, RATE_LIMIT_POLICIES } from './rate-limit.ts'
 
 type Env = SupabaseEnv & IntegrationsEnv & AIProviderEnv & ScraperEnv & ComposioEnv & { SUPABASE_SERVICE_ROLE_KEY?: string; APP_ORIGIN?: string; DEMO_MODE?: string; RESEND_API_KEY?: string; RESEND_FROM_EMAIL?: string; MAX_ACTION_ATTEMPTS?: string; MAX_SEQUENCE_STEPS?: string; TELEPHONY_WEBHOOK_SECRET?: string }
 type Lead = {
@@ -79,7 +89,8 @@ type Lead = {
   activity_logs?: Array<{ id: string; action: string; details: string; created_at: string; actor: string }>
 }
 type Funnel = { id: string; workspace_id: string; name: string; slug: string; status: string; created_at: string; published_version?: number; headline: string; description: string; fields: Array<{ key: string; label: string; type: string; required: boolean; position: number }> }
-type KnowledgeDoc = { id: string; workspace_id: string; source_id: string; title: string; content: string; approved: boolean; source_type: string; created_at: string }
+type KnowledgeDoc = { id: string; workspace_id: string; source_id: string; title: string; content: string; approved: boolean; source_type: string; created_at: string; storage_bucket?: string | null; storage_path?: string | null; mime_type?: string | null; file_size?: number | null; category?: string | null; filename?: string | null }
+const memoryStorageObjects: Record<string, { bytes: Uint8Array; mimeType: string; filename: string }> = {}
 type Conversation = { id: string; workspace_id: string; lead_id: string; channel: string; status: 'open' | 'waiting_human' | 'closed'; handoff_reason?: string; created_at: string; updated_at: string }
 type ConversationMessage = { id: string; workspace_id: string; conversation_id: string; sender_type: 'lead' | 'assistant' | 'human' | 'system'; content: string; review_state: 'draft' | 'approved' | 'sent' | 'rejected'; created_at: string }
 type ChangeRequest = { id: string; workspace_id: string; requester_id?: string; category: ChangeRequestCategory; title: string; description: string; target_funnel_id?: string | null; priority: 'low' | 'medium' | 'high' | 'urgent'; status: ChangeRequestStatus; admin_notes?: string; resolved_at?: string | null; created_at: string }
@@ -1027,12 +1038,34 @@ const memoryChangeRequests: ChangeRequest[] = [
 ]
 const localEnv = (env?: Env): RuntimeEnv => ({ ...(env ?? {}), ...(typeof process !== 'undefined' ? process.env as RuntimeEnv : {}) })
 
+app.use('*', requestCorrelationMiddleware())
+
 app.use('*', async (c, next) => {
   const env = localEnv(c.env)
-  if (env.DEMO_MODE === 'false' && !configured(env) && c.req.path !== '/api/v1/health' && c.req.path !== '/api/v1/modules') return c.json({ error: { code: 'PERSISTENCE_NOT_CONFIGURED', message: 'Configure Supabase before using the deployed platform.' } }, 503)
+  if (env.DEMO_MODE === 'false' && !configured(env) && c.req.path !== '/api/v1/health' && c.req.path !== '/api/v1/modules') {
+    return c.json({ error: { code: 'PERSISTENCE_NOT_CONFIGURED', message: 'Configure Supabase before using the deployed platform.', requestId: getRequestId(c) } }, 503)
+  }
   const origin = env.APP_ORIGIN ?? 'http://localhost:5173'
-  return cors({ origin, allowMethods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'], allowHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key', 'X-Workspace-Id'], maxAge: 600 })(c, next)
+  return cors({
+    origin,
+    allowMethods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
+    allowHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key', 'X-Workspace-Id', 'X-Request-Id'],
+    exposeHeaders: ['X-Request-Id', 'Retry-After', 'X-RateLimit-Limit', 'X-RateLimit-Remaining', 'X-RateLimit-Reset'],
+    maxAge: 600,
+  })(c, next)
 })
+
+const getRateLimitEnv = (c: import('hono').Context<{ Bindings: Env }>) => localEnv(c.env)
+app.use('/auth/sign-in', createRateLimitMiddleware({ policy: RATE_LIMIT_POLICIES.authSignIn, getEnv: getRateLimitEnv, scope: 'ip' }))
+app.use('/auth/sign-up', createRateLimitMiddleware({ policy: RATE_LIMIT_POLICIES.authSignIn, getEnv: getRateLimitEnv, scope: 'ip' }))
+app.use('/auth/refresh', createRateLimitMiddleware({ policy: RATE_LIMIT_POLICIES.authRefresh, getEnv: getRateLimitEnv, scope: 'ip' }))
+app.use('/public/contact', createRateLimitMiddleware({ policy: RATE_LIMIT_POLICIES.publicIntake, getEnv: getRateLimitEnv, scope: 'ip' }))
+app.use('/public/funnels/:slug/submissions', createRateLimitMiddleware({ policy: RATE_LIMIT_POLICIES.publicIntake, getEnv: getRateLimitEnv, scope: 'ip' }))
+app.use('/ai-agents/*', createRateLimitMiddleware({ policy: RATE_LIMIT_POLICIES.aiExecution, getEnv: getRateLimitEnv, scope: 'workspace_or_ip' }))
+app.use('/leads/:id/qualify', createRateLimitMiddleware({ policy: RATE_LIMIT_POLICIES.aiExecution, getEnv: getRateLimitEnv, scope: 'workspace_or_ip' }))
+app.use('/leads/:id/reply-draft', createRateLimitMiddleware({ policy: RATE_LIMIT_POLICIES.aiExecution, getEnv: getRateLimitEnv, scope: 'workspace_or_ip' }))
+app.use('/leads/:id/conversation/ai-reply', createRateLimitMiddleware({ policy: RATE_LIMIT_POLICIES.aiExecution, getEnv: getRateLimitEnv, scope: 'workspace_or_ip' }))
+app.use('/admin/*', createRateLimitMiddleware({ policy: RATE_LIMIT_POLICIES.adminOps, getEnv: getRateLimitEnv, scope: 'actor_or_ip' }))
 
 app.get('/health', (c) => {
   const env = localEnv(c.env)
@@ -1070,16 +1103,18 @@ app.get('/integrations/whatsapp/status', async (c) => {
     const ws = memoryWorkspaces.find(w => w.id === actor.workspaceId)
     const waConfigured = Boolean(env.META_WHATSAPP_TOKEN && env.META_WHATSAPP_PHONE_ID)
     return c.json({
-      status: waConfigured ? 'connected' : 'demo_simulated',
-      configured: waConfigured,
-      provider: 'meta_whatsapp_cloud_api',
-      business_name: ws?.name ?? 'Client Workspace',
-      phone_number_id: waConfigured ? env.META_WHATSAPP_PHONE_ID : undefined,
-      webhook_url: `${appOrigin}/api/v1/webhooks/whatsapp`,
-      verified: waConfigured,
-      webhook_active: waConfigured,
-      supported_events: ['messages', 'message_deliveries', 'message_reads'],
-      ai_qualification: hasConfiguredAIProvider(env) ? `${resolveAIProviderCredentials(env)?.kind ?? 'ai'}-active` : 'not-configured'
+      data: {
+        status: waConfigured ? 'connected' : 'demo_simulated',
+        configured: waConfigured,
+        provider: 'meta_whatsapp_cloud_api',
+        business_name: ws?.name ?? 'Client Workspace',
+        phone_number_id: waConfigured ? env.META_WHATSAPP_PHONE_ID : undefined,
+        webhook_url: `${appOrigin}/api/v1/webhooks/whatsapp`,
+        verified: waConfigured,
+        webhook_active: waConfigured,
+        supported_events: ['messages', 'message_deliveries', 'message_reads'],
+        ai_qualification: hasConfiguredAIProvider(env) ? `${resolveAIProviderCredentials(env)?.kind ?? 'ai'}-active` : 'not-configured'
+      }
     })
   } catch (error) { return errorResponse(c, error) }
 })
@@ -1274,22 +1309,22 @@ app.post('/webhooks/whatsapp', async (c) => {
       const connRows = await supabaseServiceRequest<Array<{ workspace_id: string }>>(
         env,
         `/rest/v1/integration_connections?select=workspace_id&provider=eq.whatsapp&config->>phone_number_id=eq.${encodeURIComponent(phoneNumberId)}&limit=1`
-      ).catch(() => [])
+      )
       targetWorkspaceId = connRows[0]?.workspace_id
     }
     if (!targetWorkspaceId) {
       const wsRows = await supabaseServiceRequest<Array<{ id: string }>>(
         env,
         '/rest/v1/workspaces?select=id&is_demo=eq.false&status=eq.active&order=created_at.asc&limit=1'
-      ).catch(() => [])
+      )
       targetWorkspaceId = wsRows[0]?.id
     }
     if (!targetWorkspaceId) {
-      return c.json({ error: { code: 'WORKSPACE_UNRESOLVED', message: 'No active production workspace matched this WhatsApp phone number ID.' } }, 422)
+      return c.json({ error: { code: 'WORKSPACE_UNRESOLVED', message: 'No active production workspace matched this WhatsApp phone number ID.', requestId: getRequestId(c) } }, 422)
     }
 
     const phoneClean = fromPhone.replace(/\D/g, '')
-    const existingRows = await supabaseServiceRequest<Array<{ id: string }>>(env, `/rest/v1/leads?select=id&workspace_id=eq.${targetWorkspaceId}&phone=eq.${phoneClean}&limit=1`).catch(() => [])
+    const existingRows = await supabaseServiceRequest<Array<{ id: string }>>(env, `/rest/v1/leads?select=id&workspace_id=eq.${targetWorkspaceId}&phone=eq.${phoneClean}&limit=1`)
     let leadId: string | undefined = existingRows?.[0]?.id
     if (!leadId) {
       const newLead = await supabaseServiceRequest<Array<{ id: string }>>(env, '/rest/v1/leads', {
@@ -1306,12 +1341,12 @@ app.post('/webhooks/whatsapp', async (c) => {
           stage: 'NEW',
           consent_status: true
         })
-      }).catch(() => [])
+      })
       leadId = newLead?.[0]?.id
     }
 
     if (leadId) {
-      const convRows = await supabaseServiceRequest<Array<{ id: string }>>(env, `/rest/v1/conversations?select=id&workspace_id=eq.${targetWorkspaceId}&lead_id=eq.${leadId}&limit=1`).catch(() => [])
+      const convRows = await supabaseServiceRequest<Array<{ id: string }>>(env, `/rest/v1/conversations?select=id&workspace_id=eq.${targetWorkspaceId}&lead_id=eq.${leadId}&limit=1`)
       let convId: string | undefined = convRows?.[0]?.id
       if (!convId) {
         const newConv = await supabaseServiceRequest<Array<{ id: string }>>(env, '/rest/v1/conversations', {
@@ -1323,7 +1358,7 @@ app.post('/webhooks/whatsapp', async (c) => {
             channel: 'whatsapp',
             status: 'open'
           })
-        }).catch(() => [])
+        })
         convId = newConv?.[0]?.id
       }
 
@@ -1337,15 +1372,15 @@ app.post('/webhooks/whatsapp', async (c) => {
             content: textBody,
             review_state: 'approved'
           })
-        }).catch(() => null)
+        })
       }
       return c.json({ status: 'received', lead_id: leadId, conversation_id: convId })
     }
+    return c.json({ error: { code: 'WEBHOOK_PERSISTENCE_FAILED', message: 'Failed to resolve or create lead for inbound WhatsApp message.', requestId: getRequestId(c) } }, 500)
   } catch (err) {
-    console.error('Supabase production WhatsApp webhook error:', err)
+    logEvent('error', 'whatsapp_webhook_failed', { requestId: getRequestId(c), error: err })
+    return errorResponse(c, err)
   }
-
-  return c.json({ status: 'received' })
 })
 
 app.post('/auth/sign-in', async (c) => {
@@ -1413,7 +1448,7 @@ app.post('/auth/sign-in', async (c) => {
       }
     })
   }
-  if (email === 'admin@buildicy.com') {
+  if (email === 'admin@buildicy.com' && parsed.data.password === 'Password123!') {
     return c.json({
       data: {
         access_token: 'buildicy-session-admin-token',
@@ -1424,7 +1459,7 @@ app.post('/auth/sign-in', async (c) => {
       }
     })
   }
-  if (email === 'client@prestigerealty.com') {
+  if (email === 'client@prestigerealty.com' && parsed.data.password === 'Password123!') {
     return c.json({
       data: {
         access_token: 'buildicy-session-client-token',
@@ -1435,7 +1470,7 @@ app.post('/auth/sign-in', async (c) => {
       }
     })
   }
-  if (email === 'owner@apexadvisory.com') {
+  if (email === 'owner@apexadvisory.com' && parsed.data.password === 'Password123!') {
     return c.json({
       data: {
         access_token: 'buildicy-session-apex-token',
@@ -1472,6 +1507,10 @@ app.post('/auth/refresh', async (c) => {
     if (parsed.data.refresh_token === 'buildicy-session-refresh-apex') {
       return c.json({ data: { access_token: 'buildicy-session-apex-token', refresh_token: 'buildicy-session-refresh-apex' } })
     }
+    const dynOwner = Object.values(dynamicDemoOwners).find(o => `refresh-${o.token}` === parsed.data.refresh_token)
+    if (dynOwner) {
+      return c.json({ data: { access_token: dynOwner.token, refresh_token: `refresh-${dynOwner.token}` } })
+    }
     return c.json({ error: { code: 'SESSION_EXPIRED', message: 'Your session expired. Please sign in again.' } }, 401)
   }
   try { return c.json({ data: await supabaseAuth(env, 'refresh', parsed.data) }) }
@@ -1504,11 +1543,21 @@ app.get('/auth/me', async (c) => {
   }
 
   try {
-    const user = await supabaseRequest<{ id: string; email?: string }>(env, token, '/auth/v1/user')
-    const admin = await supabaseRequest<Array<{ profile_id: string }>>(env, token, `/rest/v1/platform_admins?select=profile_id&profile_id=eq.${user.id}&limit=1`)
+    const user = await supabaseRequest<{ id: string; email?: string }>(env, token, '/auth/v1/user').catch((err) => {
+      const status = (err as { status?: number })?.status
+      if (status === 401 || status === 403) {
+        throw new SupabaseHttpError('Your session has expired. Please sign in again.', 401, 'AUTH_REQUIRED')
+      }
+      throw err
+    })
+    const admin = await supabaseServiceRequest<Array<{ profile_id: string }>>(env, `/rest/v1/platform_admins?select=profile_id&profile_id=eq.${user.id}&limit=1`).catch(() => [] as Array<{ profile_id: string }>)
     if (admin.length) return c.json({ data: { id: user.id, email: user.email, workspaceId: null, role: 'platform_admin', isPlatformAdmin: true } })
-    const actor = await workspaceActor(c)
-    return c.json({ data: { id: actor.userId, email: user.email, workspaceId: actor.workspaceId, role: actor.role, isPlatformAdmin: false } })
+    const requestedWorkspaceId = c.req.header('X-Workspace-Id')
+    const memberships = await supabaseServiceRequest<Array<{ workspace_id: string; roles?: { code?: string } | null }>>(env, `/rest/v1/workspace_memberships?select=workspace_id,roles!workspace_memberships_role_id_fkey(code)&profile_id=eq.${user.id}&status=eq.active&order=created_at.asc&limit=10`).catch(() => [] as Array<{ workspace_id: string; roles?: { code?: string } | null }>)
+    const membership = requestedWorkspaceId ? memberships.find(m => m.workspace_id === requestedWorkspaceId) : memberships[0]
+    const workspaceId = membership?.workspace_id ?? null
+    const role = (membership?.roles as { code?: string } | null)?.code ?? 'workspace_owner'
+    return c.json({ data: { id: user.id, email: user.email, workspaceId, role, isPlatformAdmin: false } })
   }
   catch (error) { const candidate = error as { status?: number; code?: string; message?: string }; const status = candidate.status === 403 ? 403 : 401; return c.json({ error: { code: candidate.code ?? 'AUTH_REQUIRED', message: candidate.message ?? 'Sign in to continue.' } }, status) }
 })
@@ -1518,7 +1567,13 @@ app.get('/auth/workspaces', async (c) => {
   const token = c.req.header('Authorization')?.replace(/^Bearer\s+/i, '')
   if (!token) return c.json({ error: { code: 'AUTH_REQUIRED', message: 'Sign in to continue.' } }, 401)
   try {
-    const user = await supabaseRequest<{ id: string }>(env, token, '/auth/v1/user')
+    const user = await supabaseRequest<{ id: string }>(env, token, '/auth/v1/user').catch((err) => {
+    const status = (err as { status?: number })?.status
+    if (status === 401 || status === 403) {
+      throw new SupabaseHttpError('Your session has expired. Please sign in again.', 401, 'AUTH_REQUIRED')
+    }
+    throw err
+  })
     const workspaces = await supabaseRequest<Array<{ workspace_id: string; roles?: { code: string } | { code: string }[]; workspaces?: { id: string; name: string; slug: string } | { id: string; name: string; slug: string }[] }>>(env, token, `/rest/v1/workspace_memberships?select=workspace_id,roles!workspace_memberships_role_id_fkey(code),workspaces!workspace_memberships_workspace_id_fkey(id,name,slug)&profile_id=eq.${user.id}&status=eq.active&order=created_at.asc`)
     return c.json({ data: workspaces.map((membership) => { const item = Array.isArray(membership.workspaces) ? membership.workspaces[0] : membership.workspaces; const role = Array.isArray(membership.roles) ? membership.roles[0] : membership.roles; return { ...item, workspace_id: membership.workspace_id, role: role?.code } }) })
   } catch (error) { return errorResponse(c, error) }
@@ -1568,14 +1623,14 @@ app.post('/public/contact', async (c) => {
         const wsRows = await supabaseServiceRequest<Array<{ id: string }>>(
           env,
           '/rest/v1/workspaces?select=id&is_demo=eq.false&status=eq.active&order=created_at.asc&limit=1'
-        ).catch(() => [])
+        )
         const targetWorkspaceId = wsRows[0]?.id
         if (!targetWorkspaceId) {
-          return c.json({ error: { code: 'WORKSPACE_UNRESOLVED', message: 'No active production workspace configured for consultation intake.' } }, 503)
+          return c.json({ error: { code: 'WORKSPACE_UNRESOLVED', message: 'No active production workspace configured for consultation intake.', requestId: getRequestId(c) } }, 503)
         }
-        await supabaseServiceRequest(env, '/rest/v1/leads', {
+        const insertedRows = await supabaseServiceRequest<Array<Record<string, unknown>>>(env, '/rest/v1/leads', {
           method: 'POST',
-          headers: { Prefer: 'return=minimal' },
+          headers: { Prefer: 'return=representation' },
           body: JSON.stringify({
             workspace_id: targetWorkspaceId,
             name: parsed.data.name,
@@ -1583,16 +1638,27 @@ app.post('/public/contact', async (c) => {
             company: parsed.data.company || 'Website Consultation',
             source: 'website-consultation',
             status: 'new',
-            consent_status: true
+            consent_status: true,
+            communication_preferences: { service: parsed.data.message }
           })
         })
+        if (insertedRows[0]?.id) {
+          await autoQualifyLeadRecord(env, targetWorkspaceId, {
+            leadId: String(insertedRows[0].id),
+            name: parsed.data.name,
+            email: parsed.data.email.toLowerCase(),
+            serviceInquiry: parsed.data.message,
+          }).catch((err) => {
+            logEvent('warn', 'auto_qualify_failed', { requestId: getRequestId(c), workspaceId: targetWorkspaceId, leadId: String(insertedRows[0].id), source: 'public_contact', error: err })
+          })
+        }
       }
       return c.json({ data: { received: true, message: 'Consultation request received. Our Buildicy architect will reply shortly.' } }, 201)
     } catch (error) { return errorResponse(c, error) }
   }
 
   const now = new Date().toISOString()
-  memoryLeads.unshift({
+  const newLead: Lead = {
     id: `lead-web-${crypto.randomUUID().slice(0, 8)}`,
     workspace_id: demoWorkspace,
     name: parsed.data.name,
@@ -1612,6 +1678,15 @@ app.post('/public/contact', async (c) => {
       created_at: now,
       actor: 'Public Website'
     }]
+  }
+  memoryLeads.unshift(newLead)
+  await autoQualifyLeadRecord(env, demoWorkspace, {
+    leadId: newLead.id,
+    name: newLead.name,
+    email: newLead.email,
+    serviceInquiry: newLead.service,
+  }).catch((err) => {
+    logEvent('warn', 'auto_qualify_failed', { requestId: getRequestId(c), workspaceId: demoWorkspace, leadId: newLead.id, source: 'public_contact_demo', error: err })
   })
   return c.json({ data: { received: true, message: 'Consultation request received. Our Buildicy architect will reply shortly.' } }, 201)
 })
@@ -1638,7 +1713,23 @@ app.post('/public/funnels/:slug/submissions', async (c) => {
     if (!parsed.success) return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Check the required fields and consent.' } }, 422)
     try {
       const fingerprint = await fingerprintRequest(c.req.header('CF-Connecting-IP') ?? c.req.header('X-Forwarded-For') ?? 'unknown')
-      const data = await supabaseRequest(env, undefined, '/rest/v1/rpc/submit_public_funnel', { method: 'POST', body: JSON.stringify({ requested_slug: c.req.param('slug'), submitted_answers: { ...parsed.data.answers, consent: true }, consented: true, request_fingerprint: fingerprint, request_key: c.req.header('Idempotency-Key') ?? null }) })
+      const data = await supabaseRequest<{ lead_id?: string; workspace_id?: string }>(env, undefined, '/rest/v1/rpc/submit_public_funnel', { method: 'POST', body: JSON.stringify({ requested_slug: c.req.param('slug'), submitted_answers: { ...parsed.data.answers, consent: true }, consented: true, request_fingerprint: fingerprint, request_key: c.req.header('Idempotency-Key') ?? null }) })
+      if (data?.lead_id && data?.workspace_id) {
+        const ans = parsed.data.answers
+        await autoQualifyLeadRecord(env, data.workspace_id, {
+          leadId: data.lead_id,
+          name: String(ans.name ?? 'Prospect'),
+          email: typeof ans.email === 'string' ? ans.email : undefined,
+          phone: typeof ans.phone === 'string' ? ans.phone : undefined,
+          serviceInquiry: String(ans.service ?? ans.inquiry ?? ''),
+          budgetText: typeof ans.budget === 'string' ? ans.budget : undefined,
+          location: typeof ans.location === 'string' ? ans.location : undefined,
+          timelineText: typeof ans.timeline === 'string' ? ans.timeline : undefined,
+          answers: ans,
+        }).catch((err) => {
+          logEvent('warn', 'auto_qualify_failed', { requestId: getRequestId(c), workspaceId: data.workspace_id, leadId: data.lead_id, source: 'public_funnel_submission', error: err })
+        })
+      }
       return c.json({ data }, 201)
     } catch (error) { return errorResponse(c, error) }
   }
@@ -1650,6 +1741,14 @@ app.post('/public/funnels/:slug/submissions', async (c) => {
   const email = parsed.data.email.trim().toLowerCase()
   let lead = memoryLeads.find((item) => item.workspace_id === funnel.workspace_id && item.email === email)
   if (!lead) { lead = { id: crypto.randomUUID(), workspace_id: funnel.workspace_id, ...parsed.data, email, status: 'new', source: funnel.slug, created_at: new Date().toISOString() }; memoryLeads.unshift(lead) }
+  await autoQualifyLeadRecord(env, funnel.workspace_id, {
+    leadId: lead.id,
+    name: lead.name,
+    email: lead.email,
+    serviceInquiry: lead.service,
+  }).catch((err) => {
+    logEvent('warn', 'auto_qualify_failed', { requestId: getRequestId(c), workspaceId: funnel.workspace_id, leadId: lead.id, source: 'public_funnel_submission_demo', error: err })
+  })
   return c.json({ data: { receipt: crypto.randomUUID(), message: 'Thanks — your enquiry has been received.' } }, 201)
 })
 
@@ -1685,6 +1784,154 @@ app.get('/leads', async (c) => {
     const wsLeads = memoryLeads.filter((lead) => lead.workspace_id === actor.workspaceId)
     const leads = wsLeads.filter((lead) => (!queryInput.data.status || lead.status === queryInput.data.status) && (!search || `${lead.name} ${lead.email} ${lead.company}`.toLowerCase().includes(search))).slice(queryInput.data.offset, queryInput.data.offset + queryInput.data.limit)
     return c.json({ data: leads, meta: { total: wsLeads.length, persistence: 'local-demo-memory' } })
+  } catch (error) { return errorResponse(c, error) }
+})
+
+app.post('/leads', async (c) => {
+  const env = localEnv(c.env)
+  const schema = z.object({
+    name: z.string().trim().min(1).max(160),
+    email: z.string().email().optional(),
+    phone: z.string().max(40).optional(),
+    company: z.string().max(160).optional(),
+    service: z.string().max(2000).default(''),
+    budget: z.string().max(120).optional(),
+    budget_numeric: z.number().optional(),
+    location: z.string().max(200).optional(),
+    timeline: z.string().max(120).optional(),
+    timeline_days: z.number().optional(),
+    financing_status: z.string().max(120).optional(),
+    source: z.string().max(80).default('manual'),
+  })
+  const parsed = schema.safeParse(await c.req.json().catch(() => null))
+  if (!parsed.success) return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Provide valid lead details.' } }, 422)
+  try {
+    const actor = await requireActor(c, 'leads.manage', 'ai_funnel')
+    const budgetNumeric = parsed.data.budget_numeric ?? parseBudgetAmount(parsed.data.budget ?? parsed.data.service)
+    const timelineDays = parsed.data.timeline_days ?? parseTimelineDays(parsed.data.timeline ?? parsed.data.service)
+    if (!configured(env)) {
+      const created: Lead = {
+        id: `lead-${crypto.randomUUID().slice(0, 8)}`,
+        workspace_id: actor.workspaceId,
+        name: parsed.data.name,
+        email: parsed.data.email ?? '',
+        phone: parsed.data.phone ?? '',
+        company: parsed.data.company ?? '',
+        service: parsed.data.service,
+        budget: parsed.data.budget ?? (budgetNumeric ? String(budgetNumeric) : 'Not specified'),
+        budget_numeric: budgetNumeric ?? 0,
+        location: parsed.data.location ?? '',
+        timeline: parsed.data.timeline ?? (timelineDays ? `${timelineDays} days` : 'Not specified'),
+        timeline_days: timelineDays ?? 0,
+        financing_status: parsed.data.financing_status ?? 'Not specified',
+        status: 'new',
+        stage: 'NEW',
+        recovery_score: 0,
+        source: parsed.data.source,
+        assigned_agent_name: 'Unassigned',
+        created_at: new Date().toISOString(),
+        consent: true,
+      }
+      memoryLeads.unshift(created)
+      await autoQualifyLeadRecord(env, actor.workspaceId, {
+        leadId: created.id,
+        name: created.name,
+        email: created.email,
+        phone: created.phone,
+        serviceInquiry: created.service,
+        budgetText: created.budget,
+        budgetNumeric: created.budget_numeric && created.budget_numeric > 0 ? created.budget_numeric : undefined,
+        location: created.location,
+        timelineText: created.timeline,
+        timelineDays: created.timeline_days && created.timeline_days > 0 ? created.timeline_days : undefined,
+        financingStatus: created.financing_status,
+      }).catch((err) => {
+        logEvent('warn', 'auto_qualify_failed', { requestId: getRequestId(c), workspaceId: actor.workspaceId, leadId: created.id, source: 'lead_create_demo', error: err })
+      })
+      return c.json({ data: created }, 201)
+    }
+    const rows = await supabaseRequest<Array<Record<string, unknown>>>(env, actor.accessToken, '/rest/v1/leads', {
+      method: 'POST',
+      headers: { Prefer: 'return=representation' },
+      body: JSON.stringify({
+        workspace_id: actor.workspaceId,
+        name: parsed.data.name,
+        email_normalized: parsed.data.email?.toLowerCase() ?? null,
+        phone_normalized: parsed.data.phone ?? null,
+        company: parsed.data.company ?? '',
+        source: parsed.data.source,
+        status: 'new',
+        communication_preferences: {
+          service: parsed.data.service,
+          budget: parsed.data.budget,
+          budget_numeric: budgetNumeric,
+          location: parsed.data.location,
+          timeline: parsed.data.timeline,
+          timeline_days: timelineDays,
+          financing_status: parsed.data.financing_status,
+        },
+      }),
+    })
+    const createdRow = rows[0] ?? {}
+    if (createdRow.id) {
+      await autoQualifyLeadRecord(env, actor.workspaceId, {
+        leadId: String(createdRow.id),
+        name: parsed.data.name,
+        email: parsed.data.email,
+        phone: parsed.data.phone,
+        serviceInquiry: parsed.data.service,
+        budgetText: parsed.data.budget,
+        budgetNumeric,
+        location: parsed.data.location,
+        timelineText: parsed.data.timeline,
+        timelineDays,
+        financingStatus: parsed.data.financing_status,
+      }, actor.accessToken).catch((err) => {
+        logEvent('warn', 'auto_qualify_failed', { requestId: getRequestId(c), workspaceId: actor.workspaceId, leadId: String(createdRow.id), source: 'lead_create', error: err })
+      })
+    }
+    return c.json({ data: mapLead(createdRow) }, 201)
+  } catch (error) { return errorResponse(c, error) }
+})
+
+app.get('/leads/:id/evaluations', async (c) => {
+  const env = localEnv(c.env)
+  const leadId = c.req.param('id')
+  try {
+    const actor = await requireActor(c, 'leads.read', 'ai_funnel')
+    if (!configured(env)) {
+      const lead = memoryLeads.find(l => l.id === leadId && l.workspace_id === actor.workspaceId)
+      if (!lead) return c.json({ error: { code: 'LEAD_NOT_FOUND', message: 'Lead not found.' } }, 404)
+      const items = memoryQualificationEvaluations
+        .filter(ev => ev.workspace_id === actor.workspaceId && ev.lead_id === leadId)
+        .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      return c.json({ data: items })
+    }
+    const rows = await supabaseRequest<Array<Record<string, unknown>>>(
+      env,
+      actor.accessToken,
+      `/rest/v1/qualification_results?select=*&workspace_id=eq.${actor.workspaceId}&lead_id=eq.${encodeURIComponent(leadId)}&order=created_at.desc&limit=25`
+    )
+    return c.json({
+      data: rows.map(r => {
+        const vs = (r.validated_summary ?? {}) as Record<string, unknown>
+        return {
+          id: r.id,
+          workspace_id: r.workspace_id,
+          lead_id: r.lead_id,
+          classification: r.classification,
+          qualification_status: r.qualification_status ?? vs.qualification_status ?? r.classification,
+          score: r.score,
+          confidence: r.confidence,
+          score_breakdown: r.score_breakdown ?? vs.score_breakdown ?? {},
+          reasons: vs.reasons ?? [],
+          missing_information: r.missing_information ?? vs.missing_information ?? [],
+          reasoning_summary: r.reasoning_summary ?? vs.summary ?? '',
+          dna_version: r.dna_version ?? vs.dna_version ?? null,
+          created_at: r.created_at,
+        }
+      }),
+    })
   } catch (error) { return errorResponse(c, error) }
 })
 
@@ -1895,6 +2142,21 @@ app.post('/funnels/:id/deactivate', async (c) => {
   } catch (error) { return errorResponse(c, error) }
 })
 
+app.delete('/funnels/:id', async (c) => {
+  const env = localEnv(c.env)
+  try {
+    const actor = await requireActor(c, 'funnels.manage', 'ai_funnel')
+    if (!configured(env)) {
+      const idx = memoryFunnels.findIndex(item => item.id === c.req.param('id') && item.workspace_id === actor.workspaceId)
+      if (idx === -1) return c.json({ error: { code: 'FUNNEL_NOT_FOUND', message: 'Funnel not found.' } }, 404)
+      memoryFunnels.splice(idx, 1)
+      return c.json({ data: { deleted: true } })
+    }
+    await supabaseRequest(env, actor.accessToken, `/rest/v1/funnels?id=eq.${c.req.param('id')}&workspace_id=eq.${actor.workspaceId}`, { method: 'DELETE' })
+    return c.json({ data: { deleted: true } })
+  } catch (error) { return errorResponse(c, error) }
+})
+
 app.get('/ai/config', async (c) => {
   const env = localEnv(c.env)
   if (!configured(env)) return c.json({ error: { code: 'AUTH_NOT_CONFIGURED', message: 'Configure Supabase to manage AI settings.' } }, 503)
@@ -1921,136 +2183,161 @@ app.put('/ai/config', async (c) => {
 })
 app.post('/leads/:id/qualify', async (c) => {
   const env = localEnv(c.env)
+  const leadId = c.req.param('id')
   try {
     const actor = await requireActor(c, 'leads.manage', 'ai_funnel')
+    const dnaResolution = await retrieveApprovedBusinessDna(env, actor.accessToken, actor.workspaceId)
+
     if (!configured(env)) {
-      const lead = memoryLeads.find(l => l.id === c.req.param('id') && l.workspace_id === actor.workspaceId)
+      const lead = memoryLeads.find(l => l.id === leadId && l.workspace_id === actor.workspaceId)
       if (!lead) return c.json({ error: { code: 'LEAD_NOT_FOUND', message: 'Lead not found.' } }, 404)
-      const dnaRecord = memoryBusinessDna[actor.workspaceId]
-      const dnaApproved = dnaRecord?.status === 'approved'
+
       const engineCfg = memoryGrowthEngineConfig[actor.workspaceId] ?? DEFAULT_GROWTH_ENGINE_CONFIG
       const provider = maybeCreateAIProvider(env)
       const docSnippets = memoryKnowledgeDocs
         .filter(d => d.workspace_id === actor.workspaceId && d.approved)
         .map(d => ({ title: d.title, content: d.content }))
 
-      const minBudget = dnaRecord?.dna.services_and_products.minimum_budget ?? 1000000
-      const pipeline = await runLeadPipelineGraph(
-        {
-          workspaceId: actor.workspaceId,
-          actorUserId: actor.userId,
-          model: engineCfg.model || 'gpt-4o-mini',
-          provider,
-          businessDna: dnaApproved ? dnaRecord?.dna : undefined,
-          dnaApproved,
-          knowledgeSnippets: docSnippets,
-          thinkingEffort: engineCfg.orchestration_mode === 'single_pass' ? 'low' : undefined,
-        },
-        {
+      const evaluation = await evaluateLeadWithBusinessDna({
+        dnaResolution,
+        lead: {
           leadId: lead.id,
-          leadName: lead.name,
+          name: lead.name,
+          email: lead.email,
+          phone: lead.phone,
           serviceInquiry: lead.service,
-          budgetNumeric: lead.budget_numeric,
-          minimumBudget: minBudget,
-          timelineDays: lead.timeline_days,
-          autoBookThreshold: engineCfg.auto_book_threshold,
-          rules: {
-            minimum_budget: minBudget,
-            required_fields: [],
-            disqualifiers: ['rental', 'under $'],
-            minimum_confidence: engineCfg.confidence_threshold,
-          },
-        }
-      )
+          budgetText: lead.budget,
+          budgetNumeric: lead.budget_numeric && lead.budget_numeric > 0 ? lead.budget_numeric : undefined,
+          location: lead.location,
+          timelineText: lead.timeline,
+          timelineDays: lead.timeline_days && lead.timeline_days > 0 ? lead.timeline_days : undefined,
+          financingStatus: lead.financing_status,
+        },
+        knowledgeSnippets: docSnippets,
+        provider,
+        model: engineCfg.model || 'gpt-4o-mini',
+      })
 
-      const qual = pipeline.qualification!
-      const score = pipeline.scoring?.score ?? 65
-      const classification = qual.confidence < engineCfg.confidence_threshold ? 'review' : qual.classification
-      const businessName = dnaRecord?.dna.business_profile.business_name ?? 'this workspace'
-      const summary = classification === 'unqualified'
-        ? `Enquiry does not meet ${businessName} minimum qualification criteria.`
-        : classification === 'qualified'
-          ? `Enquiry aligns with ${businessName} target profile and budget criteria.`
-          : 'Budget or timeline requires human verification before booking.'
+      const { record: storedEval } = await persistQualificationEvaluation({
+        env,
+        workspaceId: actor.workspaceId,
+        leadId: lead.id,
+        evaluation,
+        dnaApproved: dnaResolution.ok,
+        memoryQualificationEvaluations,
+        memoryLeads,
+      })
 
-      lead.status = classification === 'unqualified' ? 'unqualified' : classification === 'qualified' ? 'qualified' : lead.status
-      lead.recovery_score = score
       return c.json({
         data: {
-          classification,
-          score,
-          confidence: qual.confidence,
-          summary,
-          reasons: qual.evidence,
-          humanReviewRequired: classification === 'review' || qual.requires_human,
-          orchestrationEngine: pipeline.orchestrationEngine,
-          trace: pipeline.trace,
-          provider: provider?.code ?? 'built-in',
-          model: engineCfg.model || 'gpt-4o-mini',
+          ...storedEval,
+          summary: evaluation.reasoning_summary,
+          humanReviewRequired:
+            evaluation.qualification_status === 'needs_human_review' ||
+            evaluation.qualification_status === 'needs_more_info',
+          orchestrationEngine: 'business-dna-v2',
         },
       })
     }
 
-    if (!hasConfiguredAIProvider(env)) return c.json({ error: { code: 'AI_PROVIDER_NOT_CONFIGURED', message: 'Connect the server-side AI provider before running qualification.' } }, 503)
-    const leadRows = await supabaseRequest<Array<Record<string, unknown>>>(env, actor.accessToken, `/rest/v1/leads?select=id,name,email_normalized,company,source,status,communication_preferences&id=eq.${c.req.param('id')}&workspace_id=eq.${actor.workspaceId}&limit=1`)
+    const leadRows = await supabaseRequest<Array<Record<string, unknown>>>(
+      env,
+      actor.accessToken,
+      `/rest/v1/leads?select=id,name,email_normalized,phone_normalized,company,source,status,communication_preferences&id=eq.${encodeURIComponent(leadId)}&workspace_id=eq.${actor.workspaceId}&limit=1`
+    )
     const lead = leadRows[0]
     if (!lead) return c.json({ error: { code: 'LEAD_NOT_FOUND', message: 'Lead not found.' } }, 404)
-    const [configRows, submissionRows, ruleRows, knowledgeRows, dnaRows] = await Promise.all([
-      supabaseRequest<Array<{ model_code: string; policy: Record<string, unknown>; enabled: boolean }>>(env, actor.accessToken, `/rest/v1/ai_configurations?select=model_code,policy,enabled&workspace_id=eq.${actor.workspaceId}&purpose=eq.qualification&limit=1`),
-      supabaseRequest<Array<{ answers: Record<string, unknown> }>>(env, actor.accessToken, `/rest/v1/form_submissions?select=answers&workspace_id=eq.${actor.workspaceId}&lead_id=eq.${lead.id}&order=submitted_at.desc&limit=1`),
-      supabaseRequest<Array<{ config: Record<string, unknown> }>>(env, actor.accessToken, `/rest/v1/qualification_rules?select=config&workspace_id=eq.${actor.workspaceId}&active=eq.true&limit=1`),
-      supabaseRequest<Array<{ title: string; content: string }>>(env, actor.accessToken, `/rest/v1/knowledge_documents?select=title,content&workspace_id=eq.${actor.workspaceId}&approved=eq.true&limit=20`),
-      supabaseRequest<Array<BusinessDnaRecord>>(env, actor.accessToken, `/rest/v1/business_dna_profiles?select=*&workspace_id=eq.${actor.workspaceId}&limit=1`).catch(() => []),
+
+    const [submissionRows, knowledgeRows] = await Promise.all([
+      supabaseRequest<Array<{ answers: Record<string, unknown> }>>(
+        env,
+        actor.accessToken,
+        `/rest/v1/form_submissions?select=answers&workspace_id=eq.${actor.workspaceId}&lead_id=eq.${lead.id}&order=submitted_at.desc&limit=1`
+      ).catch((err) => {
+        logEvent('warn', 'qualify_submission_context_failed', { requestId: getRequestId(c), workspaceId: actor.workspaceId, leadId: String(lead.id), error: err })
+        return []
+      }),
+      supabaseRequest<Array<{ title: string; content: string }>>(
+        env,
+        actor.accessToken,
+        `/rest/v1/knowledge_documents?select=title,content&workspace_id=eq.${actor.workspaceId}&approved=eq.true&limit=20`
+      ).catch((err) => {
+        logEvent('warn', 'qualify_knowledge_context_failed', { requestId: getRequestId(c), workspaceId: actor.workspaceId, leadId: String(lead.id), error: err })
+        return []
+      }),
     ])
-    const config = configRows[0]
-    if (!config?.enabled || !config.model_code) return c.json({ error: { code: 'AI_NOT_ENABLED', message: 'Enable AI qualification and select a model in workspace settings.' } }, 409)
-    const policy = config.policy ?? {}
-    const minimumConfidence = typeof policy.minimumConfidence === 'number' ? policy.minimumConfidence : 0.65
-    const dnaRec = dnaRows[0]
-    const dnaApproved = dnaRec?.status === 'approved'
-    const provider = createAIProvider(env)
+
     const answers = submissionRows[0]?.answers ?? {}
-    const ruleCfg = ruleRows[0]?.config ?? {}
-
+    const prefs = (lead.communication_preferences ?? {}) as Record<string, unknown>
+    const provider = maybeCreateAIProvider(env)
     const startedAt = Date.now()
-    const pipeline = await runLeadPipelineGraph(
-      {
-        workspaceId: actor.workspaceId,
-        actorUserId: actor.userId,
-        model: config.model_code,
-        provider,
-        businessDna: dnaApproved ? dnaRec.dna : undefined,
-        dnaApproved,
-        knowledgeSnippets: knowledgeRows,
-      },
-      {
-        leadId: String(lead.id),
-        leadName: String(lead.name ?? 'Prospect'),
-        serviceInquiry: String(answers.service ?? answers.inquiry ?? lead.company ?? ''),
-        answers,
-        rules: {
-          minimum_budget: typeof ruleCfg.minimum_budget === 'number' ? ruleCfg.minimum_budget : dnaRec?.dna?.services_and_products.minimum_budget,
-          required_fields: Array.isArray(ruleCfg.required_fields) ? ruleCfg.required_fields.map(String) : [],
-          disqualifiers: Array.isArray(ruleCfg.disqualifiers) ? ruleCfg.disqualifiers.map(String) : [],
-          minimum_confidence: minimumConfidence,
-        },
-      }
-    )
 
-    const qual = pipeline.qualification!
-    const score = pipeline.scoring?.score ?? 65
-    const classification = qual.confidence < minimumConfidence ? 'review' : qual.classification
-    const summary = qual.evidence.join('; ')
-    const resultPayload = { workspace_id: actor.workspaceId, lead_id: lead.id, classification, score, confidence: qual.confidence, validated_summary: { summary, reasons: qual.evidence, provider: provider.code, model: config.model_code, orchestrationEngine: pipeline.orchestrationEngine, trace: pipeline.trace } }
-    const [storedRows] = await Promise.all([
-      supabaseRequest<Array<Record<string, unknown>>>(env, actor.accessToken, '/rest/v1/qualification_results', { method: 'POST', headers: { Prefer: 'return=representation' }, body: JSON.stringify(resultPayload) }),
-      supabaseRequest(env, actor.accessToken, '/rest/v1/ai_usage_records', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ workspace_id: actor.workspaceId, provider_code: provider.code, model_code: config.model_code, purpose: 'qualification', input_tokens: pipeline.totalInputTokens, output_tokens: pipeline.totalOutputTokens, latency_ms: Math.max(1, Date.now() - startedAt), outcome: 'validated' }) }),
-    ])
-    const stored = storedRows[0]
-    return c.json({ data: { ...stored, classification, score, confidence: qual.confidence, summary, reasons: qual.evidence, humanReviewRequired: classification === 'review', orchestrationEngine: pipeline.orchestrationEngine, trace: pipeline.trace } })
+    const evaluation = await evaluateLeadWithBusinessDna({
+      dnaResolution,
+      lead: {
+        leadId: String(lead.id),
+        name: String(lead.name ?? 'Prospect'),
+        email: typeof lead.email_normalized === 'string' ? lead.email_normalized : undefined,
+        phone: typeof lead.phone_normalized === 'string' ? lead.phone_normalized : undefined,
+        serviceInquiry: String(answers.service ?? answers.inquiry ?? prefs.service ?? lead.company ?? ''),
+        budgetText: String(answers.budget ?? prefs.budget ?? ''),
+        budgetNumeric: typeof prefs.budget_numeric === 'number' ? prefs.budget_numeric : undefined,
+        location: String(answers.location ?? prefs.location ?? ''),
+        timelineText: String(answers.timeline ?? prefs.timeline ?? ''),
+        timelineDays: typeof prefs.timeline_days === 'number' ? prefs.timeline_days : undefined,
+        financingStatus: String(answers.financing_status ?? prefs.financing_status ?? ''),
+        answers,
+      },
+      knowledgeSnippets: knowledgeRows,
+      provider,
+    })
+
+    const { record: storedRow } = await persistQualificationEvaluation({
+      env,
+      accessToken: actor.accessToken,
+      workspaceId: actor.workspaceId,
+      leadId: String(lead.id),
+      evaluation,
+      dnaApproved: dnaResolution.ok,
+      memoryQualificationEvaluations,
+      memoryLeads,
+    })
+    const storedRows = [storedRow]
+
+    if (provider) {
+      await supabaseRequest(env, actor.accessToken, '/rest/v1/ai_usage_records', {
+        method: 'POST',
+        headers: { Prefer: 'return=minimal' },
+        body: JSON.stringify({
+          workspace_id: actor.workspaceId,
+          provider_code: evaluation.provider,
+          model_code: evaluation.model,
+          purpose: 'qualification',
+          input_tokens: 0,
+          output_tokens: 0,
+          latency_ms: Math.max(1, Date.now() - startedAt),
+          outcome: 'validated',
+        }),
+      }).catch((err) => {
+        logEvent('warn', 'ai_usage_record_failed', { requestId: getRequestId(c), workspaceId: actor.workspaceId, leadId: String(lead.id), error: err })
+      })
+    }
+
+    const stored = storedRows[0] ?? {}
+    return c.json({
+      data: {
+        ...stored,
+        ...evaluation,
+        classification: evaluation.db_classification,
+        summary: evaluation.reasoning_summary,
+        humanReviewRequired:
+          evaluation.qualification_status === 'needs_human_review' ||
+          evaluation.qualification_status === 'needs_more_info',
+        orchestrationEngine: 'business-dna-v2',
+      },
+    })
   } catch (error) {
-    console.error(JSON.stringify({ event: 'ai_qualification_failed', lead_id: c.req.param('id'), message: error instanceof Error ? error.message : 'unknown' }))
-    if (error instanceof Error && error.message.includes('credentials are not configured')) return c.json({ error: { code: 'AI_PROVIDER_NOT_CONFIGURED', message: 'Connect the server-side AI provider before running qualification.' } }, 503)
+    console.error(JSON.stringify({ event: 'ai_qualification_failed', lead_id: leadId, message: error instanceof Error ? error.message : 'unknown' }))
     return errorResponse(c, error)
   }
 })
@@ -2062,9 +2349,8 @@ app.post('/leads/:id/reply-draft', async (c) => {
     if (!configured(env)) {
       const lead = memoryLeads.find(l => l.id === c.req.param('id') && l.workspace_id === actor.workspaceId)
       if (!lead) return c.json({ error: { code: 'LEAD_NOT_FOUND', message: 'Lead not found.' } }, 404)
-      const dnaRecord = memoryBusinessDna[actor.workspaceId]
-      const dnaApproved = dnaRecord?.status === 'approved'
-      const businessName = dnaRecord?.dna.business_profile.business_name ?? 'our team'
+      const dnaResolution = await retrieveApprovedBusinessDna(env, actor.accessToken, actor.workspaceId)
+      const businessName = (dnaResolution.ok ? dnaResolution.dna.business_profile.business_name : memoryBusinessDna[actor.workspaceId]?.dna.business_profile.business_name) ?? 'our team'
       const engineCfg = memoryGrowthEngineConfig[actor.workspaceId] ?? DEFAULT_GROWTH_ENGINE_CONFIG
       const provider = maybeCreateAIProvider(env)
 
@@ -2075,8 +2361,11 @@ app.post('/leads/:id/reply-draft', async (c) => {
           actorUserId: actor.userId,
           model: engineCfg.model || 'gpt-4o-mini',
           provider,
-          businessDna: dnaApproved ? dnaRecord?.dna : undefined,
-          dnaApproved,
+          businessDna: dnaResolution.ok ? dnaResolution.dna : undefined,
+          dnaApproved: dnaResolution.ok,
+          dnaVersion: dnaResolution.ok ? dnaResolution.version : null,
+          dnaWorkspaceId: actor.workspaceId,
+          dnaStatus: dnaResolution.ok ? 'approved' : dnaResolution.status,
         },
         {
           leadName: lead.name,
@@ -2112,14 +2401,12 @@ app.post('/leads/:id/reply-draft', async (c) => {
     const leads = await supabaseRequest<Array<Record<string, unknown>>>(env, actor.accessToken, `/rest/v1/leads?select=id,name,email_normalized,company,source,communication_preferences&id=eq.${id}&workspace_id=eq.${actor.workspaceId}&limit=1`)
     if (!leads[0]) return c.json({ error: { code: 'LEAD_NOT_FOUND', message: 'Lead not found.' } }, 404)
     if ((leads[0].communication_preferences as Record<string, unknown> | null)?.email_consent !== true) return c.json({ error: { code: 'CONSENT_REQUIRED', message: 'This lead has not consented to email. A reply draft was not generated.' } }, 409)
-    const [configs, dnaRows] = await Promise.all([
+    const [configs, dnaResolution] = await Promise.all([
       supabaseRequest<Array<{ model_code: string; policy: Record<string, unknown>; enabled: boolean }>>(env, actor.accessToken, `/rest/v1/ai_configurations?select=model_code,policy,enabled&workspace_id=eq.${actor.workspaceId}&purpose=eq.qualification&limit=1`),
-      supabaseRequest<Array<BusinessDnaRecord>>(env, actor.accessToken, `/rest/v1/business_dna_profiles?select=*&workspace_id=eq.${actor.workspaceId}&limit=1`).catch(() => []),
+      retrieveApprovedBusinessDna(env, actor.accessToken, actor.workspaceId),
     ])
     const config = configs[0]; if (!config?.enabled || !config.model_code) return c.json({ error: { code: 'AI_NOT_ENABLED', message: 'Enable AI qualification and select a model in workspace settings first.' } }, 409)
     const provider = createAIProvider(env)
-    const dnaRec = dnaRows[0]
-    const dnaApproved = dnaRec?.status === 'approved'
     const execution = await executeAgent(
       'follow-up-strategy',
       {
@@ -2127,8 +2414,11 @@ app.post('/leads/:id/reply-draft', async (c) => {
         actorUserId: actor.userId,
         model: config.model_code,
         provider,
-        businessDna: dnaApproved ? dnaRec.dna : undefined,
-        dnaApproved,
+        businessDna: dnaResolution.ok ? dnaResolution.dna : undefined,
+        dnaApproved: dnaResolution.ok,
+        dnaVersion: dnaResolution.ok ? dnaResolution.version : null,
+        dnaWorkspaceId: actor.workspaceId,
+        dnaStatus: dnaResolution.ok ? 'approved' : dnaResolution.status,
       },
       {
         leadName: String(leads[0].name ?? 'Prospect'),
@@ -2231,10 +2521,253 @@ app.delete('/knowledge/:id', async (c) => {
     const actor = await requireActor(c, 'workspace.manage', 'ai_funnel')
     if (!configured(env)) {
       const idx = memoryKnowledgeDocs.findIndex(d => d.id === id && d.workspace_id === actor.workspaceId)
-      if (idx >= 0) memoryKnowledgeDocs.splice(idx, 1)
+      if (idx >= 0) {
+        const doc = memoryKnowledgeDocs[idx]
+        if (doc.storage_path) delete memoryStorageObjects[doc.storage_path]
+        memoryKnowledgeDocs.splice(idx, 1)
+      }
       return c.json({ data: { deleted: true } })
     }
-    await supabaseRequest(env, actor.accessToken, `/rest/v1/knowledge_documents?id=eq.${id}&workspace_id=eq.${actor.workspaceId}`, { method: 'DELETE' })
+    const existing = await supabaseRequest<Array<{ id: string; storage_bucket?: string | null; storage_path?: string | null }>>(
+      env,
+      actor.accessToken,
+      `/rest/v1/knowledge_documents?select=id,storage_bucket,storage_path&id=eq.${encodeURIComponent(id)}&workspace_id=eq.${actor.workspaceId}&limit=1`
+    )
+    if (existing[0]?.storage_path) {
+      const bucket = existing[0].storage_bucket || 'workspace-documents'
+      await supabaseStorageRequest(env, actor.accessToken, `/storage/v1/object/${bucket}/${existing[0].storage_path}`, { method: 'DELETE' }).catch(() => null)
+    }
+    await supabaseRequest(env, actor.accessToken, `/rest/v1/knowledge_documents?id=eq.${encodeURIComponent(id)}&workspace_id=eq.${actor.workspaceId}`, { method: 'DELETE' })
+    return c.json({ data: { deleted: true } })
+  } catch (error) { return errorResponse(c, error) }
+})
+
+app.get('/documents', async (c) => {
+  const env = localEnv(c.env)
+  try {
+    const actor = await requireActor(c, 'workspace.read', 'ai_funnel')
+    if (!configured(env)) {
+      return c.json({
+        data: memoryKnowledgeDocs
+          .filter(d => d.workspace_id === actor.workspaceId)
+          .map(d => ({
+            ...d,
+            download_url: d.storage_path ? `/api/v1/documents/${d.id}/download` : null,
+          })),
+      })
+    }
+    const rows = await supabaseRequest<Array<Record<string, unknown>>>(
+      env,
+      actor.accessToken,
+      `/rest/v1/knowledge_documents?select=id,source_id,title,content,approved,storage_bucket,storage_path,mime_type,file_size,category,created_at&workspace_id=eq.${actor.workspaceId}&order=created_at.desc&limit=100`
+    )
+    return c.json({
+      data: rows.map(r => ({
+        ...r,
+        download_url: r.storage_path ? `/api/v1/documents/${r.id}/download` : null,
+      })),
+    })
+  } catch (error) { return errorResponse(c, error) }
+})
+
+app.post('/documents/upload', async (c) => {
+  const env = localEnv(c.env)
+  try {
+    const actor = await requireActor(c, 'workspace.manage', 'ai_funnel')
+    const contentType = c.req.header('Content-Type') ?? ''
+    let title = ''
+    let category = 'pdf'
+    let filename = 'document.txt'
+    let mimeType = 'application/octet-stream'
+    let textContent = ''
+    let bytes: Uint8Array | null = null
+    let approved = false
+
+    if (contentType.includes('multipart/form-data')) {
+      const form = await c.req.formData()
+      const file = form.get('file')
+      if (!file || typeof file === 'string') {
+        return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Attach a file to upload.' } }, 422)
+      }
+      if (file.size > 10 * 1024 * 1024) {
+        return c.json({ error: { code: 'FILE_TOO_LARGE', message: 'File exceeds the 10MB upload limit.' } }, 422)
+      }
+      const allowedExt = /\.(pdf|doc|docx|txt|md|csv)$/i
+      const allowedMime = new Set([
+        'application/pdf',
+        'application/msword',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'text/plain',
+        'text/markdown',
+        'text/csv',
+      ])
+      if (!allowedExt.test(file.name || '') && !allowedMime.has(file.type || '')) {
+        return c.json({ error: { code: 'UNSUPPORTED_FILE_TYPE', message: 'Unsupported file type. Upload PDF, DOC, DOCX, TXT, MD, or CSV.' } }, 422)
+      }
+      filename = (file.name || 'document').replace(/[^a-zA-Z0-9._-]/g, '_')
+      mimeType = file.type || 'application/octet-stream'
+      title = String(form.get('title') ?? '').trim() || file.name || 'Uploaded Document'
+      category = String(form.get('category') ?? 'pdf').trim() || 'pdf'
+      approved = String(form.get('approved') ?? 'false') === 'true'
+      bytes = new Uint8Array(await file.arrayBuffer())
+      if (mimeType.startsWith('text/') || /\.(txt|md|csv|json)$/i.test(filename)) {
+        textContent = new TextDecoder().decode(bytes).slice(0, 50000)
+      } else {
+        textContent = `Uploaded binary document: ${filename} (${mimeType}, ${file.size} bytes)`
+      }
+    } else {
+      const body = await c.req.json().catch(() => null) as { title?: string; filename?: string; category?: string; content?: string; mime_type?: string; approved?: boolean } | null
+      if (!body?.title && !body?.filename) {
+        return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Provide a file or document payload.' } }, 422)
+      }
+      filename = (body.filename || `${body.title}.txt`).replace(/[^a-zA-Z0-9._-]/g, '_')
+      title = (body.title || filename).trim()
+      category = body.category || 'pdf'
+      mimeType = body.mime_type || 'text/plain'
+      textContent = (body.content || `Document: ${title}`).slice(0, 50000)
+      approved = Boolean(body.approved)
+      bytes = new TextEncoder().encode(textContent)
+    }
+
+    const docId = crypto.randomUUID()
+    const storagePath = `${actor.workspaceId}/${docId}/${filename}`
+
+    if (!configured(env)) {
+      memoryStorageObjects[storagePath] = { bytes, mimeType, filename }
+      const doc: KnowledgeDoc = {
+        id: docId,
+        workspace_id: actor.workspaceId,
+        source_id: crypto.randomUUID(),
+        title,
+        content: textContent,
+        approved,
+        source_type: 'file',
+        storage_bucket: 'workspace-documents',
+        storage_path: storagePath,
+        mime_type: mimeType,
+        file_size: bytes.byteLength,
+        category,
+        filename,
+        created_at: new Date().toISOString(),
+      }
+      memoryKnowledgeDocs.unshift(doc)
+      return c.json({ data: { ...doc, download_url: `/api/v1/documents/${doc.id}/download` } }, 201)
+    }
+
+    await supabaseStorageRequest(env, actor.accessToken, `/storage/v1/object/workspace-documents/${storagePath}`, {
+      method: 'POST',
+      headers: { 'Content-Type': mimeType, 'x-upsert': 'true' },
+      body: bytes as unknown as BodyInit,
+    })
+
+    try {
+      const source = await supabaseRequest<Array<{ id: string }>>(env, actor.accessToken, '/rest/v1/knowledge_sources', {
+        method: 'POST',
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify({ workspace_id: actor.workspaceId, name: filename, source_type: 'file', status: 'active' }),
+      })
+      const sourceId = String(source[0]?.id)
+      const rows = await supabaseRequest<Array<Record<string, unknown>>>(env, actor.accessToken, '/rest/v1/knowledge_documents', {
+        method: 'POST',
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify({
+          id: docId,
+          workspace_id: actor.workspaceId,
+          source_id: sourceId,
+          title,
+          content: textContent,
+          approved,
+          storage_bucket: 'workspace-documents',
+          storage_path: storagePath,
+          mime_type: mimeType,
+          file_size: bytes.byteLength,
+          category,
+        }),
+      })
+      return c.json({ data: { ...rows[0], download_url: `/api/v1/documents/${docId}/download` } }, 201)
+    } catch (dbError) {
+      await supabaseStorageRequest(env, actor.accessToken, `/storage/v1/object/workspace-documents/${storagePath}`, {
+        method: 'DELETE',
+      }).catch((cleanupErr) => {
+        logEvent('error', 'storage_orphan_cleanup_failed', {
+          requestId: getRequestId(c),
+          workspaceId: actor.workspaceId,
+          storagePath,
+          error: cleanupErr,
+        })
+      })
+      throw dbError
+    }
+  } catch (error) { return errorResponse(c, error) }
+})
+
+app.get('/documents/:id/download', async (c) => {
+  const env = localEnv(c.env)
+  const id = c.req.param('id')
+  try {
+    const actor = await requireActor(c, 'workspace.read', 'ai_funnel')
+    if (!configured(env)) {
+      const doc = memoryKnowledgeDocs.find(d => d.id === id && d.workspace_id === actor.workspaceId)
+      if (!doc || !doc.storage_path || !memoryStorageObjects[doc.storage_path]) {
+        return c.json({ error: { code: 'NOT_FOUND', message: 'Document not found.' } }, 404)
+      }
+      const stored = memoryStorageObjects[doc.storage_path]
+      return new Response(stored.bytes as unknown as BodyInit, {
+        status: 200,
+        headers: {
+          'Content-Type': stored.mimeType,
+          'Content-Disposition': `attachment; filename="${stored.filename}"`,
+        },
+      })
+    }
+
+    const rows = await supabaseRequest<Array<{ id: string; title: string; storage_bucket?: string | null; storage_path?: string | null; mime_type?: string | null }>>(
+      env,
+      actor.accessToken,
+      `/rest/v1/knowledge_documents?select=id,title,storage_bucket,storage_path,mime_type&id=eq.${encodeURIComponent(id)}&workspace_id=eq.${actor.workspaceId}&limit=1`
+    )
+    const doc = rows[0]
+    if (!doc || !doc.storage_path) {
+      return c.json({ error: { code: 'NOT_FOUND', message: 'Document not found.' } }, 404)
+    }
+    const bucket = doc.storage_bucket || 'workspace-documents'
+    const storageRes = await supabaseStorageRequest(env, actor.accessToken, `/storage/v1/object/${bucket}/${doc.storage_path}`)
+    const arrayBuf = await storageRes.arrayBuffer()
+    const safeName = doc.storage_path.split('/').pop() || 'document'
+    return new Response(arrayBuf, {
+      status: 200,
+      headers: {
+        'Content-Type': doc.mime_type || storageRes.headers.get('Content-Type') || 'application/octet-stream',
+        'Content-Disposition': `attachment; filename="${safeName}"`,
+      },
+    })
+  } catch (error) { return errorResponse(c, error) }
+})
+
+app.delete('/documents/:id', async (c) => {
+  const env = localEnv(c.env)
+  const id = c.req.param('id')
+  try {
+    const actor = await requireActor(c, 'workspace.manage', 'ai_funnel')
+    if (!configured(env)) {
+      const idx = memoryKnowledgeDocs.findIndex(d => d.id === id && d.workspace_id === actor.workspaceId)
+      if (idx < 0) return c.json({ error: { code: 'NOT_FOUND', message: 'Document not found.' } }, 404)
+      const doc = memoryKnowledgeDocs[idx]
+      if (doc.storage_path) delete memoryStorageObjects[doc.storage_path]
+      memoryKnowledgeDocs.splice(idx, 1)
+      return c.json({ data: { deleted: true } })
+    }
+    const existing = await supabaseRequest<Array<{ id: string; storage_bucket?: string | null; storage_path?: string | null }>>(
+      env,
+      actor.accessToken,
+      `/rest/v1/knowledge_documents?select=id,storage_bucket,storage_path&id=eq.${encodeURIComponent(id)}&workspace_id=eq.${actor.workspaceId}&limit=1`
+    )
+    if (!existing[0]) return c.json({ error: { code: 'NOT_FOUND', message: 'Document not found.' } }, 404)
+    if (existing[0].storage_path) {
+      const bucket = existing[0].storage_bucket || 'workspace-documents'
+      await supabaseStorageRequest(env, actor.accessToken, `/storage/v1/object/${bucket}/${existing[0].storage_path}`, { method: 'DELETE' }).catch(() => null)
+    }
+    await supabaseRequest(env, actor.accessToken, `/rest/v1/knowledge_documents?id=eq.${encodeURIComponent(id)}&workspace_id=eq.${actor.workspaceId}`, { method: 'DELETE' })
     return c.json({ data: { deleted: true } })
   } catch (error) { return errorResponse(c, error) }
 })
@@ -2420,8 +2953,7 @@ app.post('/leads/:id/conversation/ai-reply', async (c) => {
         conv = { id: crypto.randomUUID(), workspace_id: actor.workspaceId, lead_id: leadId, channel: 'web', status: 'open', created_at: new Date().toISOString(), updated_at: new Date().toISOString() }
         memoryConversations.push(conv)
       }
-      const dnaRecord = memoryBusinessDna[actor.workspaceId]
-      const dnaApproved = dnaRecord?.status === 'approved'
+      const dnaResolution = await retrieveApprovedBusinessDna(env, actor.accessToken, actor.workspaceId)
       const messages = memoryMessages.filter(m => m.conversation_id === conv!.id && m.workspace_id === actor.workspaceId)
       const latestLeadMsg = [...messages].reverse().find(m => m.sender_type === 'lead')?.content || lead.service || 'Interested in learning more.'
       const engineCfg = memoryGrowthEngineConfig[actor.workspaceId] ?? DEFAULT_GROWTH_ENGINE_CONFIG
@@ -2437,8 +2969,11 @@ app.post('/leads/:id/conversation/ai-reply', async (c) => {
           actorUserId: actor.userId,
           model: engineCfg.model || 'gpt-4o-mini',
           provider,
-          businessDna: dnaApproved ? dnaRecord?.dna : undefined,
-          dnaApproved,
+          businessDna: dnaResolution.ok ? dnaResolution.dna : undefined,
+          dnaApproved: dnaResolution.ok,
+          dnaVersion: dnaResolution.ok ? dnaResolution.version : null,
+          dnaWorkspaceId: actor.workspaceId,
+          dnaStatus: dnaResolution.ok ? 'approved' : dnaResolution.status,
           knowledgeSnippets: docSnippets,
         },
         {
@@ -2473,12 +3008,12 @@ app.post('/leads/:id/conversation/ai-reply', async (c) => {
       }, 201)
     }
 
-    const [leads, convRows, configs, knowledgeRows, dnaRows] = await Promise.all([
+    const [leads, convRows, configs, knowledgeRows, dnaResolution] = await Promise.all([
       supabaseRequest<Array<Record<string, unknown>>>(env, actor.accessToken, `/rest/v1/leads?select=id,name,email_normalized,company,source,status&id=eq.${leadId}&workspace_id=eq.${actor.workspaceId}&limit=1`),
       supabaseRequest<Array<{ id: string }>>(env, actor.accessToken, `/rest/v1/conversations?select=id&lead_id=eq.${leadId}&workspace_id=eq.${actor.workspaceId}&limit=1`),
       supabaseRequest<Array<{ model_code: string; policy: Record<string, unknown>; enabled: boolean }>>(env, actor.accessToken, `/rest/v1/ai_configurations?select=model_code,policy,enabled&workspace_id=eq.${actor.workspaceId}&purpose=eq.qualification&limit=1`),
       supabaseRequest<Array<{ title: string; content: string }>>(env, actor.accessToken, `/rest/v1/knowledge_documents?select=title,content&workspace_id=eq.${actor.workspaceId}&approved=eq.true&limit=20`),
-      supabaseRequest<Array<BusinessDnaRecord>>(env, actor.accessToken, `/rest/v1/business_dna_profiles?select=*&workspace_id=eq.${actor.workspaceId}&limit=1`).catch(() => []),
+      retrieveApprovedBusinessDna(env, actor.accessToken, actor.workspaceId),
     ])
     const lead = leads[0]
     if (!lead) return c.json({ error: { code: 'LEAD_NOT_FOUND', message: 'Lead not found.' } }, 404)
@@ -2489,8 +3024,6 @@ app.post('/leads/:id/conversation/ai-reply', async (c) => {
     }
     const messages = await supabaseRequest<Array<{ sender_type: string; content: string }>>(env, actor.accessToken, `/rest/v1/conversation_messages?select=sender_type,content&conversation_id=eq.${convId}&workspace_id=eq.${actor.workspaceId}&order=created_at.asc&limit=30`)
     const latestLeadMsg = [...messages].reverse().find(m => m.sender_type === 'lead')?.content || String(lead.company ?? 'Initial enquiry')
-    const dnaRec = dnaRows[0]
-    const dnaApproved = dnaRec?.status === 'approved'
     const provider = configs[0]?.enabled && configs[0]?.model_code ? maybeCreateAIProvider(env) : undefined
 
     const execution = await executeAgent(
@@ -2500,8 +3033,11 @@ app.post('/leads/:id/conversation/ai-reply', async (c) => {
         actorUserId: actor.userId,
         model: configs[0]?.model_code || 'gpt-4o-mini',
         provider,
-        businessDna: dnaApproved ? dnaRec.dna : undefined,
-        dnaApproved,
+        businessDna: dnaResolution.ok ? dnaResolution.dna : undefined,
+        dnaApproved: dnaResolution.ok,
+        dnaVersion: dnaResolution.ok ? dnaResolution.version : null,
+        dnaWorkspaceId: actor.workspaceId,
+        dnaStatus: dnaResolution.ok ? 'approved' : dnaResolution.status,
         knowledgeSnippets: knowledgeRows,
       },
       {
@@ -2669,9 +3205,11 @@ app.patch('/admin/workspaces/:id/package', async (c) => {
         lead_concierge: normalizedCode === 'growth' || normalizedCode === 'scale',
         growth_engine: normalizedCode === 'scale',
       }
+      await recordWorkspaceNotification(env, ws.id, 'package_updated', `Package Updated: ${BUILDICY_PACKAGES[normalizedCode].name}`, `Your workspace plan has been updated to ${BUILDICY_PACKAGES[normalizedCode].name}.`)
       return c.json({ data: { package_code: normalizedCode, entitlements: getPackageEntitlements(normalizedCode) } })
     }
     const data = await supabaseRequest<Record<string, unknown>>(env, actor.accessToken, '/rest/v1/rpc/admin_set_workspace_package', { method: 'POST', body: JSON.stringify({ selected_workspace: c.req.param('id'), package_code: normalizedCode }) })
+    await recordWorkspaceNotification(env, c.req.param('id'), 'package_updated', `Package Updated: ${BUILDICY_PACKAGES[normalizedCode].name}`, `Your workspace plan has been updated to ${BUILDICY_PACKAGES[normalizedCode].name}.`)
     return c.json({ data })
   } catch (error) { return errorResponse(c, error) }
 })
@@ -2710,6 +3248,7 @@ app.post('/change-requests', async (c) => {
         created_at: new Date().toISOString()
       }
       memoryChangeRequests.unshift(newReq)
+      await recordWorkspaceNotification(env, actor.workspaceId, 'change_request_submitted', `New Change Request: ${newReq.title}`, newReq.description)
       return c.json({ data: newReq }, 201)
     }
     const payload = {
@@ -2727,6 +3266,7 @@ app.post('/change-requests', async (c) => {
       headers: { Prefer: 'return=representation' },
       body: JSON.stringify(payload)
     })
+    await recordWorkspaceNotification(env, actor.workspaceId, 'change_request_submitted', `New Change Request: ${parsed.data.title}`, parsed.data.description)
     return c.json({ data: rows[0] }, 201)
   } catch (error) { return errorResponse(c, error) }
 })
@@ -2760,6 +3300,13 @@ app.patch('/admin/change-requests/:id', async (c) => {
         if (parsed.data.status === 'completed') item.resolved_at = new Date().toISOString()
       }
       if (parsed.data.admin_notes !== undefined) item.admin_notes = parsed.data.admin_notes
+      await recordWorkspaceNotification(
+        env,
+        item.workspace_id,
+        'change_request',
+        `Change Request ${item.status.replace('_', ' ')}: ${item.title}`,
+        item.admin_notes || `Your request "${item.title}" is now ${item.status.replace('_', ' ')}.`
+      )
       return c.json({ data: item })
     }
     const updateBody: Record<string, unknown> = {}
@@ -2774,6 +3321,15 @@ app.patch('/admin/change-requests/:id', async (c) => {
       headers: { Prefer: 'return=representation' },
       body: JSON.stringify(updateBody)
     })
+    if (rows[0]) {
+      await recordWorkspaceNotification(
+        env,
+        rows[0].workspace_id,
+        'change_request',
+        `Change Request ${rows[0].status.replace('_', ' ')}: ${rows[0].title}`,
+        rows[0].admin_notes || `Your request "${rows[0].title}" is now ${rows[0].status.replace('_', ' ')}.`
+      )
+    }
     return c.json({ data: rows[0] })
   } catch (error) { return errorResponse(c, error) }
 })
@@ -2922,6 +3478,43 @@ app.post('/admin/workspaces', async (c) => {
       }).catch(() => null)
     }
     return c.json({ data }, 201)
+  } catch (error) { return errorResponse(c, error) }
+})
+
+app.patch('/admin/workspaces/:id', async (c) => {
+  const env = localEnv(c.env)
+  const wsId = c.req.param('id')
+  const parsed = z.object({
+    name: z.string().trim().min(2).max(120).optional(),
+    slug: z.string().trim().min(3).max(80).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).optional(),
+    is_demo: z.boolean().optional(),
+  }).safeParse(await c.req.json().catch(() => null))
+  if (!parsed.success || (!parsed.data.name && !parsed.data.slug && parsed.data.is_demo === undefined)) {
+    return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Provide a valid workspace name, slug, or tenant type.' } }, 422)
+  }
+  try {
+    const actor = await requireAdmin(c)
+    if (!configured(env)) {
+      const ws = memoryWorkspaces.find(w => w.id === wsId)
+      if (!ws) return c.json({ error: { code: 'NOT_FOUND', message: 'Workspace not found.' } }, 404)
+      if (parsed.data.slug && memoryWorkspaces.some(w => w.id !== wsId && w.slug === parsed.data.slug)) {
+        return c.json({ error: { code: 'SLUG_CONFLICT', message: 'Another workspace already uses this slug.' } }, 409)
+      }
+      if (parsed.data.name) ws.name = parsed.data.name
+      if (parsed.data.slug) ws.slug = parsed.data.slug
+      if (parsed.data.is_demo !== undefined) ws.is_demo = parsed.data.is_demo
+      return c.json({ data: ws })
+    }
+    const data = await supabaseRequest<Record<string, unknown>>(env, actor.accessToken, '/rest/v1/rpc/admin_update_workspace', {
+      method: 'POST',
+      body: JSON.stringify({
+        selected_workspace: wsId,
+        workspace_name: parsed.data.name ?? null,
+        workspace_slug: parsed.data.slug ?? null,
+        is_demo_ws: parsed.data.is_demo ?? null,
+      }),
+    })
+    return c.json({ data })
   } catch (error) { return errorResponse(c, error) }
 })
 
@@ -4313,6 +4906,7 @@ const memoryBusinessDna: Record<string, BusinessDnaRecord> = {
   [demoWorkspace]: {
     workspace_id: demoWorkspace,
     status: 'approved',
+    approved_version: 1,
     dna: initialDnaInput,
     conflicts: initialDnaAnalysis.conflicts,
     completeness_score: initialDnaAnalysis.completeness_score,
@@ -4340,6 +4934,35 @@ const memoryBusinessDna: Record<string, BusinessDnaRecord> = {
   },
 }
 
+const memoryBusinessDnaVersions: Record<string, BusinessDnaVersionSnapshot[]> = {
+  [demoWorkspace]: [
+    {
+      id: 'dna-ver-demo-1',
+      workspace_id: demoWorkspace,
+      version: 1,
+      dna_payload: initialDnaInput,
+      status: 'approved',
+      created_at: new Date(Date.now() - 86400000 * 4).toISOString(),
+    },
+  ],
+}
+
+const memoryQualificationEvaluations: MemoryQualificationRecord[] = []
+
+async function retrieveApprovedBusinessDna(
+  env: RuntimeEnv,
+  accessToken: string,
+  workspaceId: string
+): Promise<ApprovedDnaResolution> {
+  return resolveApprovedBusinessDnaSnapshot({
+    env,
+    accessToken: accessToken || undefined,
+    workspaceId,
+    memoryBusinessDna,
+    memoryBusinessDnaVersions,
+  })
+}
+
 const memoryGrowthEngineConfig: Record<string, GrowthEngineConfig> = {
   [demoWorkspace]: { ...DEFAULT_GROWTH_ENGINE_CONFIG, model: 'gpt-4o', qualification_threshold: 65, auto_book_threshold: 80 },
 }
@@ -4350,6 +4973,31 @@ const memoryNotifications = [
   { id: 'notif-3', workspace_id: demoWorkspace, type: 'booking', title: 'Appointment Confirmed: Sophia Martinez ($4.2M)', body: 'Brickell Multi-Family Complex consultation confirmed with Elena Vance.', read: true, created_at: new Date(Date.now() - 3600000 * 8).toISOString() },
   { id: 'notif-4', workspace_id: demoWorkspace, type: 'change_request', title: 'Request In Progress: Off-Market Headline Update', body: 'Buildicy Agency team is updating your luxury villa funnel hero copy.', read: true, created_at: new Date(Date.now() - 86400000).toISOString() },
 ]
+
+async function recordWorkspaceNotification(env: RuntimeEnv, workspaceId: string, type: string, title: string, body: string) {
+  if (!configured(env)) {
+    memoryNotifications.unshift({
+      id: `notif-${crypto.randomUUID().slice(0, 8)}`,
+      workspace_id: workspaceId,
+      type,
+      title,
+      body,
+      read: false,
+      created_at: new Date().toISOString(),
+    })
+    return
+  }
+  await supabaseServiceRequest(env, '/rest/v1/workspace_notifications', {
+    method: 'POST',
+    body: JSON.stringify({
+      workspace_id: workspaceId,
+      notification_type: type,
+      title,
+      body,
+      read: false,
+    }),
+  }).catch(() => null)
+}
 
 const memoryTeamMembers = [
   { id: 'tm-1', workspace_id: demoWorkspace, name: 'Prestige Principal Broker', email: 'client@prestigerealty.com', role: 'Workspace Owner', status: 'active' },
@@ -4448,19 +5096,31 @@ app.put('/business-dna', async (c) => {
     const parsed = businessDnaSchema.safeParse(await c.req.json().catch(() => null))
     if (!parsed.success) return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Complete required Business DNA fields before saving.' } }, 422)
     const analysis = analyzeBusinessDna(parsed.data)
-    const existing = memoryBusinessDna[actor.workspaceId]
+    const env = localEnv(c.env)
+    let existing = memoryBusinessDna[actor.workspaceId]
+    if (configured(env)) {
+      const prevRows = await supabaseRequest<Array<{ status?: string; approved_version?: number; client_approved_at?: string | null; admin_approved_at?: string | null; admin_review_notes?: string }>>(
+        env,
+        actor.accessToken,
+        `/rest/v1/business_dna_profiles?select=status,approved_version,client_approved_at,admin_approved_at,admin_review_notes&workspace_id=eq.${actor.workspaceId}&limit=1`
+      ).catch(() => [])
+      if (prevRows[0]) {
+        existing = { ...(existing ?? {}), ...prevRows[0] } as BusinessDnaRecord
+      }
+    }
+    const nextStatus = parsed.data.client_approved ? 'submitted_for_review' : 'draft'
     const nextRecord: BusinessDnaRecord = {
       workspace_id: actor.workspaceId,
-      status: parsed.data.client_approved ? (existing?.status === 'approved' ? 'approved' : 'submitted_for_review') : 'draft',
+      status: nextStatus,
+      approved_version: existing?.approved_version ?? 0,
       dna: parsed.data,
       conflicts: analysis.conflicts,
       completeness_score: analysis.completeness_score,
-      client_approved_at: parsed.data.client_approved ? new Date().toISOString() : existing?.client_approved_at ?? null,
+      client_approved_at: parsed.data.client_approved ? (existing?.client_approved_at ?? new Date().toISOString()) : existing?.client_approved_at ?? null,
       admin_approved_at: existing?.admin_approved_at ?? null,
       admin_review_notes: existing?.admin_review_notes,
       updated_at: new Date().toISOString(),
     }
-    const env = localEnv(c.env)
     if (configured(env)) {
       await supabaseRequest(env, actor.accessToken, '/rest/v1/business_dna_profiles?on_conflict=workspace_id', {
         method: 'POST',
@@ -4468,6 +5128,7 @@ app.put('/business-dna', async (c) => {
         body: JSON.stringify({
           workspace_id: nextRecord.workspace_id,
           status: nextRecord.status,
+          approved_version: nextRecord.approved_version ?? 0,
           dna_payload: nextRecord.dna,
           conflicts: nextRecord.conflicts,
           completeness_score: nextRecord.completeness_score,
@@ -4479,6 +5140,15 @@ app.put('/business-dna', async (c) => {
       })
     }
     memoryBusinessDna[actor.workspaceId] = nextRecord
+    if (nextStatus === 'submitted_for_review' && existing?.status !== 'submitted_for_review') {
+      await recordWorkspaceNotification(
+        env,
+        actor.workspaceId,
+        'dna_submitted',
+        `Business DNA Submitted: ${parsed.data.business_profile.business_name}`,
+        `Completeness ${analysis.completeness_score}%. Ready for Buildicy Admin review.`
+      )
+    }
     return c.json({ data: nextRecord })
   } catch (error) { return errorResponse(c, error) }
 })
@@ -4724,13 +5394,29 @@ app.post('/business-dna/scrape-and-fill', async (c) => {
   } catch (error) { return errorResponse(c, error) }
 })
 
+app.get('/business-dna/versions', async (c) => {
+  try {
+    const actor = await requireActor(c, 'workspace.read', 'ai_funnel')
+    const env = localEnv(c.env)
+    if (configured(env)) {
+      const rows = await supabaseRequest<Array<Record<string, unknown>>>(
+        env,
+        actor.accessToken,
+        `/rest/v1/business_dna_versions?select=id,workspace_id,version,status,dna_payload,created_at&workspace_id=eq.${actor.workspaceId}&order=version.desc&limit=20`
+      )
+      return c.json({ data: rows })
+    }
+    return c.json({ data: (memoryBusinessDnaVersions[actor.workspaceId] ?? []).slice().sort((a, b) => b.version - a.version) })
+  } catch (error) { return errorResponse(c, error) }
+})
+
 app.get('/admin/business-dna', async (c) => {
   try {
     const actor = await requireAdmin(c)
     const env = localEnv(c.env)
     if (configured(env)) {
-      const rows = await supabaseRequest<Array<BusinessDnaRecord>>(env, actor.accessToken, '/rest/v1/business_dna_profiles?select=*&order=updated_at.desc')
-      return c.json({ data: rows })
+      const rows = await supabaseRequest<Array<Record<string, unknown>>>(env, actor.accessToken, '/rest/v1/business_dna_profiles?select=*&order=updated_at.desc')
+      return c.json({ data: rows.map(row => ({ ...row, dna: row.dna_payload ?? row.dna })) })
     }
     return c.json({ data: Object.values(memoryBusinessDna) })
   } catch (error) { return errorResponse(c, error) }
@@ -4742,21 +5428,61 @@ app.post('/admin/business-dna/:workspaceId/approve', async (c) => {
     const wsId = c.req.param('workspaceId')
     const body = await c.req.json().catch(() => ({})) as { notes?: string }
     const env = localEnv(c.env)
+    const notes = body.notes || 'Approved by Buildicy Admin. AI system configured and synced.'
+    const now = new Date().toISOString()
     if (configured(env)) {
-      const rows = await supabaseRequest<Array<BusinessDnaRecord>>(env, actor.accessToken, `/rest/v1/business_dna_profiles?workspace_id=eq.${wsId}`, {
+      const existingRows = await supabaseRequest<Array<Record<string, unknown>>>(
+        env,
+        actor.accessToken,
+        `/rest/v1/business_dna_profiles?select=*&workspace_id=eq.${encodeURIComponent(wsId)}&limit=1`
+      )
+      if (!existingRows[0]) return c.json({ error: { code: 'NOT_FOUND', message: 'Business DNA record not found.' } }, 404)
+      const prevVersion = Number(existingRows[0].approved_version ?? 0)
+      const nextVersion = prevVersion + 1
+      const dnaPayload = (existingRows[0].dna_payload ?? existingRows[0].dna) as BusinessDnaInput
+
+      await supabaseRequest(env, actor.accessToken, '/rest/v1/business_dna_versions', {
+        method: 'POST',
+        headers: { Prefer: 'return=minimal' },
+        body: JSON.stringify({
+          workspace_id: wsId,
+          version: nextVersion,
+          dna_payload: dnaPayload,
+          status: 'approved',
+          created_by: actor.userId,
+        }),
+      }).catch(() => null)
+
+      const rows = await supabaseRequest<Array<Record<string, unknown>>>(env, actor.accessToken, `/rest/v1/business_dna_profiles?workspace_id=eq.${encodeURIComponent(wsId)}`, {
         method: 'PATCH',
         headers: { Prefer: 'return=representation' },
-        body: JSON.stringify({ status: 'approved', admin_approved_at: new Date().toISOString(), admin_review_notes: body.notes || 'Approved by Buildicy Admin.', updated_at: new Date().toISOString() })
+        body: JSON.stringify({ status: 'approved', approved_version: nextVersion, admin_approved_at: now, admin_review_notes: notes, updated_at: now })
       })
       if (!rows[0]) return c.json({ error: { code: 'NOT_FOUND', message: 'Business DNA record not found.' } }, 404)
-      return c.json({ data: rows[0] })
+      await recordWorkspaceNotification(env, wsId, 'business_dna_approved', `Business DNA v${nextVersion} Approved`, notes)
+      return c.json({ data: { ...rows[0], dna: rows[0].dna_payload ?? rows[0].dna } })
     }
     const record = memoryBusinessDna[wsId]
     if (!record) return c.json({ error: { code: 'NOT_FOUND', message: 'Business DNA record not found.' } }, 404)
+    const nextVersion = (record.approved_version ?? 0) + 1
     record.status = 'approved'
-    record.admin_approved_at = new Date().toISOString()
-    record.admin_review_notes = body.notes || 'Approved by Buildicy Admin. AI system configured and synced.'
-    record.updated_at = new Date().toISOString()
+    record.approved_version = nextVersion
+    record.admin_approved_at = now
+    record.admin_review_notes = notes
+    record.updated_at = now
+    memoryBusinessDnaVersions[wsId] = [
+      {
+        id: `dna-ver-${crypto.randomUUID().slice(0, 8)}`,
+        workspace_id: wsId,
+        version: nextVersion,
+        dna_payload: structuredClone(record.dna),
+        status: 'approved',
+        created_by: actor.userId,
+        created_at: now,
+      },
+      ...(memoryBusinessDnaVersions[wsId] ?? []),
+    ]
+    await recordWorkspaceNotification(env, wsId, 'business_dna_approved', `Business DNA v${nextVersion} Approved`, notes)
     return c.json({ data: record })
   } catch (error) { return errorResponse(c, error) }
 })
@@ -4767,20 +5493,23 @@ app.post('/admin/business-dna/:workspaceId/request-changes', async (c) => {
     const wsId = c.req.param('workspaceId')
     const body = await c.req.json().catch(() => ({})) as { notes?: string }
     const env = localEnv(c.env)
+    const notes = body.notes || 'Please clarify conflicting budget thresholds or missing calendar link.'
     if (configured(env)) {
       const rows = await supabaseRequest<Array<BusinessDnaRecord>>(env, actor.accessToken, `/rest/v1/business_dna_profiles?workspace_id=eq.${wsId}`, {
         method: 'PATCH',
         headers: { Prefer: 'return=representation' },
-        body: JSON.stringify({ status: 'changes_requested', admin_review_notes: body.notes || 'Please clarify missing Business DNA details.', updated_at: new Date().toISOString() })
+        body: JSON.stringify({ status: 'changes_requested', admin_review_notes: notes, updated_at: new Date().toISOString() })
       })
       if (!rows[0]) return c.json({ error: { code: 'NOT_FOUND', message: 'Business DNA record not found.' } }, 404)
+      await recordWorkspaceNotification(env, wsId, 'business_dna_changes', 'Business DNA Changes Requested', notes)
       return c.json({ data: rows[0] })
     }
     const record = memoryBusinessDna[wsId]
     if (!record) return c.json({ error: { code: 'NOT_FOUND', message: 'Business DNA record not found.' } }, 404)
     record.status = 'changes_requested'
-    record.admin_review_notes = body.notes || 'Please clarify conflicting budget thresholds or missing calendar link.'
+    record.admin_review_notes = notes
     record.updated_at = new Date().toISOString()
+    await recordWorkspaceNotification(env, wsId, 'business_dna_changes', 'Business DNA Changes Requested', notes)
     return c.json({ data: record })
   } catch (error) { return errorResponse(c, error) }
 })
@@ -4904,13 +5633,49 @@ app.get('/growth/insights', async (c) => {
   } catch (error) { return errorResponse(c, error) }
 })
 
+app.get('/admin/notifications', async (c) => {
+  const env = localEnv(c.env)
+  try {
+    const actor = await requireAdmin(c)
+    const wsFilter = c.req.query('workspace_id')
+    if (configured(env)) {
+      const qs = wsFilter
+        ? `/rest/v1/workspace_notifications?select=*&workspace_id=eq.${encodeURIComponent(wsFilter)}&order=created_at.desc&limit=50`
+        : '/rest/v1/workspace_notifications?select=*&order=created_at.desc&limit=50'
+      const rows = await supabaseRequest<Array<Record<string, unknown>>>(env, actor.accessToken, qs)
+      return c.json({ data: rows.map(r => ({ ...r, type: r.type ?? r.notification_type ?? 'system' })) })
+    }
+    const items = wsFilter ? memoryNotifications.filter(n => n.workspace_id === wsFilter) : memoryNotifications
+    return c.json({ data: items })
+  } catch (error) { return errorResponse(c, error) }
+})
+
+app.post('/admin/notifications/:id/read', async (c) => {
+  const env = localEnv(c.env)
+  const id = c.req.param('id')
+  try {
+    const actor = await requireAdmin(c)
+    if (configured(env)) {
+      await supabaseRequest(env, actor.accessToken, `/rest/v1/workspace_notifications?id=eq.${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ read: true }),
+      })
+      return c.json({ data: { success: true } })
+    }
+    const n = memoryNotifications.find(item => item.id === id)
+    if (!n) return c.json({ error: { code: 'NOT_FOUND', message: 'Notification not found.' } }, 404)
+    n.read = true
+    return c.json({ data: { success: true } })
+  } catch (error) { return errorResponse(c, error) }
+})
+
 app.get('/notifications', async (c) => {
   const env = localEnv(c.env)
   try {
     const actor = await requireActor(c)
     if (configured(env)) {
       const rows = await supabaseRequest<Array<Record<string, unknown>>>(env, actor.accessToken, `/rest/v1/workspace_notifications?select=*&workspace_id=eq.${actor.workspaceId}&order=created_at.desc&limit=50`)
-      return c.json({ data: rows })
+      return c.json({ data: rows.map(r => ({ ...r, type: r.type ?? r.notification_type ?? 'system' })) })
     }
     return c.json({ data: memoryNotifications.filter(n => n.workspace_id === actor.workspaceId) })
   } catch (error) { return errorResponse(c, error) }
@@ -4967,11 +5732,11 @@ app.get('/billing/usage', async (c) => {
     const def = BUILDICY_PACKAGES[pkg]
     if (configured(env)) {
       const [funnels, leads, team, messages, aiUsage] = await Promise.all([
-        supabaseRequest<Array<{ id: string }>>(env, actor.accessToken, `/rest/v1/funnels?select=id&workspace_id=eq.${actor.workspaceId}&status=eq.published`).catch(() => []),
-        supabaseRequest<Array<{ id: string }>>(env, actor.accessToken, `/rest/v1/leads?select=id&workspace_id=eq.${actor.workspaceId}`).catch(() => []),
-        supabaseRequest<Array<{ id: string }>>(env, actor.accessToken, `/rest/v1/workspace_memberships?select=id&workspace_id=eq.${actor.workspaceId}`).catch(() => []),
-        supabaseRequest<Array<{ id: string }>>(env, actor.accessToken, `/rest/v1/conversation_messages?select=id&workspace_id=eq.${actor.workspaceId}`).catch(() => []),
-        supabaseRequest<Array<{ id: string }>>(env, actor.accessToken, `/rest/v1/ai_usage_records?select=id&workspace_id=eq.${actor.workspaceId}`).catch(() => [])
+        supabaseRequest<Array<{ id: string }>>(env, actor.accessToken, `/rest/v1/funnels?select=id&workspace_id=eq.${actor.workspaceId}&status=eq.published`),
+        supabaseRequest<Array<{ id: string }>>(env, actor.accessToken, `/rest/v1/leads?select=id&workspace_id=eq.${actor.workspaceId}`),
+        supabaseRequest<Array<{ id: string }>>(env, actor.accessToken, `/rest/v1/workspace_memberships?select=id&workspace_id=eq.${actor.workspaceId}`),
+        supabaseRequest<Array<{ id: string }>>(env, actor.accessToken, `/rest/v1/conversation_messages?select=id&workspace_id=eq.${actor.workspaceId}`),
+        supabaseRequest<Array<{ id: string }>>(env, actor.accessToken, `/rest/v1/ai_usage_records?select=id&workspace_id=eq.${actor.workspaceId}`)
       ])
       return c.json({
         data: {
@@ -5035,14 +5800,91 @@ app.route('/', createPlatformRoutes({
   memoryConversations,
   memoryAppointments,
   memoryBusinessDna,
+  memoryBusinessDnaVersions,
   memoryKnowledgeDocs,
+  memoryQualificationEvaluations,
+  recordNotification: recordWorkspaceNotification,
 }))
 
-app.notFound((c) => c.json({ error: { code: 'NOT_FOUND', message: 'The requested resource was not found.' } }, 404))
-app.onError((error, c) => {
-  console.error(JSON.stringify({ event: 'api_error', message: error.message, path: c.req.path }))
-  return c.json({ error: { code: 'INTERNAL_ERROR', message: 'Something went wrong.' } }, 500)
+app.notFound((c) => {
+  const requestId = getRequestId(c)
+  return c.json({ error: { code: 'NOT_FOUND', message: 'The requested resource was not found.', requestId } }, 404)
 })
+app.onError((error, c) => {
+  const requestId = getRequestId(c)
+  logEvent('error', 'api_unhandled_error', { requestId, method: c.req.method, path: c.req.path, error })
+  return c.json({ error: { code: 'INTERNAL_ERROR', message: 'Something went wrong.', requestId } }, 500)
+})
+
+async function autoQualifyLeadRecord(
+  env: RuntimeEnv,
+  workspaceId: string,
+  leadInput: {
+    leadId: string
+    name: string
+    email?: string
+    phone?: string
+    serviceInquiry?: string
+    budgetText?: string
+    budgetNumeric?: number
+    location?: string
+    timelineText?: string
+    timelineDays?: number
+    financingStatus?: string
+    answers?: Record<string, unknown>
+  },
+  accessToken?: string
+) {
+  const dnaResolution = await retrieveApprovedBusinessDna(env, accessToken ?? '', workspaceId)
+
+  const provider = maybeCreateAIProvider(env)
+  const evaluation = await evaluateLeadWithBusinessDna({
+    dnaResolution,
+    lead: leadInput,
+    provider,
+  })
+
+  await persistQualificationEvaluation({
+    env,
+    accessToken,
+    workspaceId,
+    leadId: leadInput.leadId,
+    evaluation,
+    dnaApproved: dnaResolution.ok,
+    memoryQualificationEvaluations,
+    memoryLeads,
+  })
+
+  if (!configured(env)) {
+    return evaluation
+  }
+
+  const writeFn = accessToken
+    ? <T>(p: string, init?: RequestInit) => supabaseRequest<T>(env, accessToken, p, init)
+    : <T>(p: string, init?: RequestInit) => supabaseServiceRequest<T>(env, p, init)
+
+  if (dnaResolution.ok) {
+    const nextStatus = evaluation.qualification_status === 'disqualified' ? 'unqualified' : evaluation.qualification_status === 'qualified' ? 'qualified' : undefined
+    await writeFn(`/rest/v1/leads?id=eq.${encodeURIComponent(leadInput.leadId)}&workspace_id=eq.${encodeURIComponent(workspaceId)}`, {
+      method: 'PATCH',
+      headers: { Prefer: 'return=minimal' },
+      body: JSON.stringify({
+        ...(nextStatus ? { status: nextStatus } : {}),
+        communication_preferences: {
+          service: leadInput.serviceInquiry ?? '',
+          budget: leadInput.budgetText ?? '',
+          location: leadInput.location ?? '',
+          timeline: leadInput.timelineText ?? '',
+          recovery_score: evaluation.score,
+        },
+      }),
+    }).catch((err) => {
+      logEvent('warn', 'lead_qualification_prefs_patch_failed', { workspaceId, leadId: leadInput.leadId, error: err })
+    })
+  }
+
+  return evaluation
+}
 
 function mapLead(row: Record<string, unknown>): Lead {
   const prefs = row.communication_preferences as Record<string, unknown> | undefined
@@ -5053,13 +5895,17 @@ function mapLead(row: Record<string, unknown>): Lead {
     name: String(row.name ?? ''),
     email: String(row.email_normalized ?? ''),
     company: String(row.company ?? ''),
-    service: String(row.service ?? ''),
+    service: String(prefs?.service ?? row.service ?? ''),
+    budget: typeof prefs?.budget === 'string' ? prefs.budget : undefined,
+    location: typeof prefs?.location === 'string' ? prefs.location : undefined,
+    timeline: typeof prefs?.timeline === 'string' ? prefs.timeline : undefined,
+    financing_status: typeof prefs?.financing_status === 'string' ? prefs.financing_status : undefined,
     status: row.status as LeadStatus,
     source: String(row.source ?? 'unknown'),
     created_at: String(row.created_at),
     consent: prefs?.email_consent === true || prefs?.whatsapp_consent === true,
     stage,
-    recovery_score: Number(row.priority_score ?? 80),
+    recovery_score: Number(prefs?.recovery_score ?? row.priority_score ?? 0),
     recovery_priority: (row.priority_tier as RecoveryPriorityTier) || 'Hot Recovery',
     leakage_status: (row.leakage_status as LeakageStatus) || 'Recovered',
     crm_sync_status: (row.crm_sync_status as 'synced' | 'pending' | 'failed') || 'synced'
@@ -5173,7 +6019,13 @@ async function platformAdminActor(c: import('hono').Context<{ Bindings: Env }>) 
   const env = localEnv(c.env)
   const token = c.req.header('Authorization')?.match(/^Bearer\s+(.+)$/i)?.[1]
   if (!token) throw new SupabaseHttpError('Sign in to continue.', 401, 'AUTH_REQUIRED')
-  const user = await supabaseRequest<{ id: string }>(env, token, '/auth/v1/user')
+  const user = await supabaseRequest<{ id: string }>(env, token, '/auth/v1/user').catch((err) => {
+    const status = (err as { status?: number })?.status
+    if (status === 401 || status === 403) {
+      throw new SupabaseHttpError('Your session has expired. Please sign in again.', 401, 'AUTH_REQUIRED')
+    }
+    throw err
+  })
   const admin = await supabaseRequest<Array<{ profile_id: string }>>(env, token, `/rest/v1/platform_admins?select=profile_id&profile_id=eq.${user.id}&limit=1`)
   if (!admin.length) throw new SupabaseHttpError('Buildicy platform administrator access is required.', 403, 'PLATFORM_ADMIN_REQUIRED')
   return { userId: user.id, accessToken: token }
@@ -5183,14 +6035,18 @@ async function fingerprintRequest(ip: string) {
   return Array.from(new Uint8Array(hash), (value) => value.toString(16).padStart(2, '0')).join('')
 }
 function errorResponse(c: Parameters<Parameters<typeof app.onError>[0]>[1], error: unknown) {
+  const requestId = getRequestId(c)
   const candidate = error as { status?: number; code?: string; message?: string }
   if (candidate?.code === '23P01') {
-    return c.json({ error: { code: 'APPOINTMENT_CONFLICT', message: candidate.message ?? 'Appointment slot conflict.' } }, 409)
+    return c.json({ error: { code: 'APPOINTMENT_CONFLICT', message: candidate.message ?? 'Appointment slot conflict.', requestId } }, 409)
   }
   const status = candidate?.status && [400, 401, 403, 404, 409, 422, 429].includes(candidate.status) ? candidate.status as 400 | 401 | 403 | 404 | 409 | 422 | 429 : 500
   const code = candidate?.code ?? (status === 500 ? 'INTERNAL_ERROR' : 'REQUEST_FAILED')
   const message = status === 500 ? 'Something went wrong. Check the API logs for details.' : candidate?.message ?? 'The request could not be completed.'
-  return c.json({ error: { code, message } }, status)
+  if (status >= 500) {
+    logEvent('error', 'api_error', { requestId, status, code, path: c.req.path, error })
+  }
+  return c.json({ error: { code, message, requestId } }, status)
 }
 
 export default app

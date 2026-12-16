@@ -1,22 +1,42 @@
 import { z } from 'zod'
-import { calculateRecoveryScore } from '../../../workflow-core/src/index.ts'
+import {
+  evaluateLeadWithBusinessDna,
+  scoreBreakdownSchema,
+  type ApprovedDnaResolution,
+  type DnaLeadEvaluationResult,
+} from '../../../ai-core/src/dna-qualification.ts'
+import { assertAgentPolicy } from '../policies/guardrails.ts'
 import type { AgentContext } from '../types.ts'
 
 export const leadScoringInputSchema = z.object({
+  leadId: z.string().optional(),
+  leadName: z.string().default('Prospect'),
+  email: z.string().optional(),
+  phone: z.string().optional(),
+  serviceInquiry: z.string().default(''),
+  budgetText: z.string().optional(),
   budgetNumeric: z.number().optional(),
   minimumBudget: z.number().optional(),
+  location: z.string().optional(),
+  timelineText: z.string().optional(),
   timelineDays: z.number().optional(),
+  financingStatus: z.string().optional(),
+  answers: z.record(z.string(), z.unknown()).default({}),
   messagesExchanged: z.number().int().nonnegative().default(1),
   sourceQualityScore: z.number().min(0).max(10).default(7),
   hoursSinceLastActivity: z.number().nonnegative().default(0),
   hasOptedIn: z.boolean().default(true),
   buyingSignals: z.array(z.string()).default([]),
   objections: z.array(z.string()).default([]),
+  dnaEvaluation: z.custom<DnaLeadEvaluationResult>().optional(),
 })
 
 export const leadScoringOutputSchema = z.object({
   score: z.number().int().min(0).max(100),
   category: z.enum(['high_priority', 'medium_priority', 'low_priority', 'disqualified']),
+  qualification_status: z.enum(['qualified', 'disqualified', 'needs_more_info', 'needs_human_review']),
+  score_breakdown: scoreBreakdownSchema,
+  dna_version: z.number().int().positive().nullable(),
   confidence: z.number().min(0).max(1),
   positive_signals: z.array(z.string()),
   risk_signals: z.array(z.string()),
@@ -26,74 +46,81 @@ export const leadScoringOutputSchema = z.object({
   model_version: z.string(),
 })
 
-export type LeadScoringInput = z.infer<typeof leadScoringInputSchema>
+export type LeadScoringInput = z.input<typeof leadScoringInputSchema>
 export type LeadScoringOutput = z.infer<typeof leadScoringOutputSchema>
 
 export async function runLeadScoringAgent(
-  _ctx: AgentContext,
+  ctx: AgentContext,
   rawInput: LeadScoringInput
 ): Promise<{ output: LeadScoringOutput; validationStatus: 'validated' | 'fallback'; inputTokens: number; outputTokens: number }> {
+  assertAgentPolicy('lead-scoring', ctx)
   const input = leadScoringInputSchema.parse(rawInput)
-  const calc = calculateRecoveryScore({
-    budgetNumeric: input.budgetNumeric,
-    budgetMinCriteria: input.minimumBudget,
-    timelineDays: input.timelineDays,
-    messagesExchanged: input.messagesExchanged,
-    sourceQualityScore: input.sourceQualityScore,
-    hoursSinceLastActivity: input.hoursSinceLastActivity,
-    hasOptedIn: input.hasOptedIn,
-  })
 
-  const positive: string[] = [...input.buyingSignals]
-  const risks: string[] = [...input.objections]
-  const missing: string[] = []
-
-  if (input.budgetNumeric !== undefined) {
-    if (!input.minimumBudget || input.budgetNumeric >= input.minimumBudget) {
-      positive.push('Budget aligns with configured criteria')
-    } else {
-      risks.push('Budget below configured minimum threshold')
-    }
-  } else {
-    missing.push('budget')
-  }
-
-  if (input.timelineDays !== undefined) {
-    if (input.timelineDays <= 30) positive.push('Short decision timeline (<=30 days)')
-  } else {
-    missing.push('timeline')
-  }
-
-  if (!input.hasOptedIn) risks.push('Missing active communication consent')
-  if (input.hoursSinceLastActivity > 24) risks.push(`Inactive for ${Math.round(input.hoursSinceLastActivity)}h`)
+  const evaluation: DnaLeadEvaluationResult =
+    input.dnaEvaluation ??
+    (await evaluateLeadWithBusinessDna({
+      dnaResolution: {
+        ok: true,
+        workspaceId: ctx.workspaceId,
+        version: ctx.dnaVersion!,
+        dna: ctx.businessDna!,
+      } satisfies ApprovedDnaResolution,
+      lead: {
+        leadId: input.leadId || 'scoring-lead',
+        name: input.leadName,
+        email: input.email,
+        phone: input.phone,
+        serviceInquiry: input.serviceInquiry,
+        budgetText: input.budgetText,
+        budgetNumeric: input.budgetNumeric,
+        location: input.location,
+        timelineText: input.timelineText,
+        timelineDays: input.timelineDays,
+        financingStatus: input.financingStatus,
+        answers: input.answers,
+      },
+      knowledgeSnippets: ctx.knowledgeSnippets,
+      provider: ctx.provider,
+      model: ctx.model,
+    }))
 
   const category: LeadScoringOutput['category'] =
-    calc.score >= 75 ? 'high_priority' : calc.score >= 50 ? 'medium_priority' : calc.score >= 30 ? 'low_priority' : 'disqualified'
+    evaluation.qualification_status === 'disqualified'
+      ? 'disqualified'
+      : evaluation.score >= 75
+        ? 'high_priority'
+        : evaluation.score >= 50
+          ? 'medium_priority'
+          : 'low_priority'
 
   const recommended_next_action =
-    category === 'high_priority'
+    evaluation.qualification_status === 'qualified'
       ? 'Offer immediate appointment booking or assign priority human follow-up'
-      : category === 'medium_priority'
+      : evaluation.qualification_status === 'needs_more_info'
         ? 'Continue AI qualification to collect missing criteria'
-        : category === 'low_priority'
-          ? 'Enroll in low-frequency nurture sequence'
+        : evaluation.qualification_status === 'needs_human_review'
+          ? 'Route to human review per Business DNA policy'
           : 'Do not route to sales; polite redirect if applicable'
 
-  const confidence = missing.length === 0 ? 0.9 : missing.length === 1 ? 0.76 : 0.62
+  const positive_signals = evaluation.qualification_status === 'disqualified' ? [] : evaluation.reasons
+  const risk_signals = evaluation.qualification_status === 'disqualified' ? evaluation.reasons : [...input.objections]
 
   return {
     output: {
-      score: calc.score,
+      score: evaluation.score,
       category,
-      confidence,
-      positive_signals: positive,
-      risk_signals: risks,
-      missing_information: missing,
-      evidence: calc.breakdown,
+      qualification_status: evaluation.qualification_status,
+      score_breakdown: evaluation.score_breakdown,
+      dna_version: evaluation.dna_version,
+      confidence: evaluation.confidence,
+      positive_signals,
+      risk_signals,
+      missing_information: evaluation.missing_information,
+      evidence: evaluation.score_breakdown,
       recommended_next_action,
-      model_version: 'scoring-v1.0',
+      model_version: evaluation.model,
     },
-    validationStatus: 'validated',
+    validationStatus: evaluation.provider === 'dna-rule-engine' || evaluation.provider === 'dna-guardrail' ? 'fallback' : 'validated',
     inputTokens: 0,
     outputTokens: 0,
   }

@@ -18,6 +18,9 @@ export interface AgentContext {
   provider?: AIProvider
   businessDna?: BusinessDnaInput
   dnaApproved: boolean
+  dnaVersion?: number | null
+  dnaWorkspaceId?: string
+  dnaStatus?: string
   knowledgeSnippets?: Array<{ title: string; content: string }>
   thinkingEffort?: ThinkingEffort
   thinkingProfile?: ThinkingProfile
@@ -50,6 +53,7 @@ export interface AgentExecutionRecord<TOutput = unknown> {
   validationStatus: 'validated' | 'failed' | 'fallback'
   executionMode: 'live_ai' | 'deterministic_fallback'
   orchestrationEngine?: 'langgraph'
+  dnaVersion?: number | null
   thinkingEffort?: ThinkingEffort
   thinkingBudgetTokens?: number
   graphTrace?: AgentTraceStep[]

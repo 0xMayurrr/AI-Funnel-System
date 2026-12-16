@@ -279,6 +279,8 @@ export const businessDnaSchema = z.object({
     name: z.string(),
     category: z.enum(['pdf', 'brochure', 'faq', 'price_list', 'policy']),
     status: z.enum(['uploaded', 'processed', 'approved']).default('uploaded'),
+    url: z.string().optional(),
+    storage_path: z.string().optional(),
     summary: z.string().default(''),
   })).default([]),
   target_customer: z.object({

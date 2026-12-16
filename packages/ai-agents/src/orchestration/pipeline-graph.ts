@@ -9,16 +9,23 @@ import { runConversationAssistantAgent, type ConversationAssistantOutput } from 
 import { runBookingAssistantAgent, type BookingAssistantOutput } from '../agents/booking-assistant.ts'
 import { runFollowUpStrategyAgent, type FollowUpStrategyOutput } from '../agents/follow-up-strategy.ts'
 import { runNoShowRecoveryAgent, type NoShowRecoveryInput, type NoShowRecoveryOutput } from '../agents/no-show-recovery.ts'
+import type { DnaLeadEvaluationResult, QualificationStatus, ScoreBreakdown } from '../../../ai-core/src/dna-qualification.ts'
 import type { AgentContext, AgentName, AgentTraceStep } from '../types.ts'
 
 export interface LeadPipelineInput {
   leadId?: string
   conversationId?: string
   leadName: string
+  email?: string
+  phone?: string
   serviceInquiry: string
+  budgetText?: string
   budgetNumeric?: number
   minimumBudget?: number
+  location?: string
+  timelineText?: string
   timelineDays?: number
+  financingStatus?: string
   answers?: Record<string, unknown>
   latestMessage?: string
   channel?: 'web_form' | 'web_chat' | 'whatsapp' | 'instagram' | 'messenger' | 'email'
@@ -40,6 +47,14 @@ export interface LeadPipelineResult {
   conversationId?: string
   qualification?: LeadQualificationOutput
   scoring?: LeadScoringOutput
+  qualificationStatus?: QualificationStatus
+  qualificationScore?: number
+  scoreBreakdown?: ScoreBreakdown
+  qualificationReasons?: string[]
+  missingInformation?: string[]
+  dnaVersion?: number | null
+  evaluationId?: string
+  dnaEvaluation?: DnaLeadEvaluationResult
   conversation?: ConversationAssistantOutput
   booking?: BookingAssistantOutput
   followUp?: FollowUpStrategyOutput
@@ -62,6 +77,13 @@ const LeadPipelineAnnotation = Annotation.Root({
   input: Annotation<LeadPipelineInput>,
   qualification: Annotation<LeadQualificationOutput | undefined>,
   scoring: Annotation<LeadScoringOutput | undefined>,
+  qualificationStatus: Annotation<QualificationStatus | undefined>,
+  qualificationScore: Annotation<number | undefined>,
+  scoreBreakdown: Annotation<ScoreBreakdown | undefined>,
+  qualificationReasons: Annotation<string[] | undefined>,
+  missingInformation: Annotation<string[] | undefined>,
+  dnaVersion: Annotation<number | null | undefined>,
+  dnaEvaluation: Annotation<DnaLeadEvaluationResult | undefined>,
   conversation: Annotation<ConversationAssistantOutput | undefined>,
   booking: Annotation<BookingAssistantOutput | undefined>,
   followUp: Annotation<FollowUpStrategyOutput | undefined>,
@@ -97,10 +119,17 @@ function buildLeadPipelineGraph() {
     .addNode('lead_qualification', async (state: PipelineState) => {
       const nodeStart = Date.now()
       const qualInput: LeadQualificationInput = {
+        leadId: state.input.leadId,
         leadName: state.input.leadName,
+        email: state.input.email,
+        phone: state.input.phone,
         serviceInquiry: state.input.serviceInquiry,
+        budgetText: state.input.budgetText,
         budgetNumeric: state.input.budgetNumeric,
+        location: state.input.location,
+        timelineText: state.input.timelineText,
         timelineDays: state.input.timelineDays,
+        financingStatus: state.input.financingStatus,
         answers: state.input.answers ?? {},
         rules: state.input.rules ?? {
           minimum_budget: state.input.minimumBudget,
@@ -112,34 +141,46 @@ function buildLeadPipelineGraph() {
       const res = await runLeadQualificationAgent(withCalibratedThinking('lead-qualification', state.ctx, qualInput, 0), qualInput)
       return {
         qualification: res.output,
+        qualificationStatus: res.evaluation.qualification_status,
+        qualificationScore: res.evaluation.score,
+        scoreBreakdown: res.evaluation.score_breakdown,
+        qualificationReasons: res.evaluation.reasons,
+        missingInformation: res.evaluation.missing_information,
+        dnaVersion: res.evaluation.dna_version,
+        dnaEvaluation: res.evaluation,
         totalInputTokens: res.inputTokens,
         totalOutputTokens: res.outputTokens,
         trace: [{
           node: 'lead-qualification',
           status: 'completed' as const,
-          detail: `${res.output.classification} (confidence=${res.output.confidence})`,
+          detail: `${res.output.qualification_status} (score=${res.evaluation.score}, dna_v=${res.evaluation.dna_version}, confidence=${res.output.confidence})`,
           durationMs: Math.max(1, Date.now() - nodeStart),
         }],
       }
     })
     .addNode('lead_scoring', async (state: PipelineState) => {
       const nodeStart = Date.now()
-      const extractedBudget = typeof state.qualification?.extracted_fields?.budgetNumeric === 'number'
-        ? state.qualification.extracted_fields.budgetNumeric
-        : undefined
-      const extractedTimeline = typeof state.qualification?.extracted_fields?.timelineDays === 'number'
-        ? state.qualification.extracted_fields.timelineDays
-        : undefined
       const scoreInput = {
-        budgetNumeric: state.input.budgetNumeric ?? extractedBudget,
+        leadId: state.input.leadId,
+        leadName: state.input.leadName,
+        email: state.input.email,
+        phone: state.input.phone,
+        serviceInquiry: state.input.serviceInquiry,
+        budgetText: state.input.budgetText,
+        budgetNumeric: state.input.budgetNumeric,
         minimumBudget: state.input.minimumBudget ?? state.ctx.businessDna?.services_and_products.minimum_budget,
-        timelineDays: state.input.timelineDays ?? extractedTimeline,
+        location: state.input.location,
+        timelineText: state.input.timelineText,
+        timelineDays: state.input.timelineDays,
+        financingStatus: state.input.financingStatus,
+        answers: state.input.answers ?? {},
         messagesExchanged: state.input.messagesExchanged ?? 1,
         sourceQualityScore: 7,
         hoursSinceLastActivity: state.input.hoursSinceLastActivity ?? 0,
         hasOptedIn: !state.input.optedOut,
         buyingSignals: state.qualification?.evidence ?? [],
         objections: [],
+        dnaEvaluation: state.dnaEvaluation,
       }
       const calibratedCtx = withCalibratedThinking('lead-scoring', state.ctx, scoreInput, 1)
       assertAgentPolicy('lead-scoring', calibratedCtx)
@@ -485,6 +526,13 @@ export async function runLeadPipelineGraph(
     input,
     qualification: undefined,
     scoring: undefined,
+    qualificationStatus: undefined,
+    qualificationScore: undefined,
+    scoreBreakdown: undefined,
+    qualificationReasons: undefined,
+    missingInformation: undefined,
+    dnaVersion: ctx.dnaVersion ?? null,
+    dnaEvaluation: undefined,
     conversation: undefined,
     booking: undefined,
     followUp: undefined,
@@ -500,6 +548,13 @@ export async function runLeadPipelineGraph(
     conversationId: input.conversationId,
     qualification: finalState.qualification,
     scoring: finalState.scoring,
+    qualificationStatus: finalState.qualificationStatus,
+    qualificationScore: finalState.qualificationScore,
+    scoreBreakdown: finalState.scoreBreakdown,
+    qualificationReasons: finalState.qualificationReasons,
+    missingInformation: finalState.missingInformation,
+    dnaVersion: finalState.dnaVersion ?? ctx.dnaVersion ?? null,
+    dnaEvaluation: finalState.dnaEvaluation,
     conversation: finalState.conversation,
     booking: finalState.booking,
     followUp: finalState.followUp,

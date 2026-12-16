@@ -87,6 +87,8 @@ export function BusinessDnaPanel({
   const [newRestriction, setNewRestriction] = useState('')
   const [newDocName, setNewDocName] = useState('')
   const [newDocCategory, setNewDocCategory] = useState<'pdf' | 'brochure' | 'faq' | 'price_list' | 'policy'>('pdf')
+  const [selectedFile, setSelectedFile] = useState<File | null>(null)
+  const [uploadingDoc, setUploadingDoc] = useState(false)
   const [adminNotes, setAdminNotes] = useState('')
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
   const [scrapeUrl, setScrapeUrl] = useState('')
@@ -112,11 +114,13 @@ export function BusinessDnaPanel({
 
   const dnaQuery = useQuery({
     queryKey: ['business-dna', workspaceId],
+    enabled: Boolean(workspaceId),
     queryFn: () =>
       api<BusinessDnaRecord>(
         mode === 'admin'
           ? `/business-dna?workspace_id=${encodeURIComponent(workspaceId)}`
-          : '/business-dna'
+          : '/business-dna',
+        mode === 'admin' ? { headers: { 'X-Workspace-Id': workspaceId } } : undefined
       ),
   })
 
@@ -135,7 +139,11 @@ export function BusinessDnaPanel({
         mode === 'admin'
           ? `/business-dna?workspace_id=${encodeURIComponent(workspaceId)}`
           : '/business-dna',
-        { method: 'PUT', body: JSON.stringify(payload) }
+        {
+          method: 'PUT',
+          headers: mode === 'admin' ? { 'X-Workspace-Id': workspaceId } : undefined,
+          body: JSON.stringify(payload),
+        }
       ),
     onSuccess: (_res, variables) => {
       qc.invalidateQueries({ queryKey: ['business-dna', workspaceId] })
@@ -673,12 +681,46 @@ export function BusinessDnaPanel({
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                       <span className={`status-pill ${doc.status === 'approved' ? 'pill-green' : 'pill-purple'}`}>{doc.status}</span>
+                      {doc.url && (
+                        <button
+                          type="button"
+                          className="secondary-button"
+                          style={{ padding: '4px 8px', fontSize: '12px' }}
+                          onClick={async () => {
+                            try {
+                              const token = sessionStorage.getItem('buildicy_access_token') ?? localStorage.getItem('buildicy_access_token')
+                              const res = await fetch(doc.url!, {
+                                headers: {
+                                  ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                                  ...(mode === 'admin' ? { 'X-Workspace-Id': workspaceId } : {}),
+                                },
+                              })
+                              if (!res.ok) throw new Error('Unable to download document.')
+                              const blob = await res.blob()
+                              const blobUrl = URL.createObjectURL(blob)
+                              window.open(blobUrl, '_blank', 'noopener,noreferrer')
+                            } catch (err) {
+                              setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Download failed.' })
+                            }
+                          }}
+                        >
+                          Download
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="icon-btn"
-                        onClick={() => {
+                        onClick={async () => {
                           markHuman('documents')
-                          setDraft({ ...draft, documents: draft.documents.filter(d => d.id !== doc.id) })
+                          if (doc.url) {
+                            await api(`/documents/${encodeURIComponent(doc.id)}`, {
+                              method: 'DELETE',
+                              headers: mode === 'admin' ? { 'X-Workspace-Id': workspaceId } : undefined,
+                            }).catch(() => undefined)
+                          }
+                          const nextDraft = { ...draft, documents: draft.documents.filter(d => d.id !== doc.id) }
+                          setDraft(nextDraft)
+                          saveMutation.mutate({ payload: nextDraft, silent: true })
                         }}
                       >
                         <Trash2 size={14} />
@@ -687,8 +729,18 @@ export function BusinessDnaPanel({
                   </div>
                 ))}
               </div>
-              <div style={{ display: 'flex', gap: '8px', marginTop: '12px', flexWrap: 'wrap' }}>
-                <input value={newDocName} onChange={e => setNewDocName(e.target.value)} placeholder="Document filename (e.g. 2026_Price_Sheet.pdf)" style={{ flex: 1 }} />
+              <div style={{ display: 'flex', gap: '8px', marginTop: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
+                <input
+                  type="file"
+                  accept=".pdf,.txt,.md,.csv,.doc,.docx"
+                  onChange={e => {
+                    const file = e.target.files?.[0] ?? null
+                    setSelectedFile(file)
+                    if (file && !newDocName.trim()) setNewDocName(file.name)
+                  }}
+                  style={{ maxWidth: '240px' }}
+                />
+                <input value={newDocName} onChange={e => setNewDocName(e.target.value)} placeholder="Document title or filename (e.g. 2026_Price_Sheet.pdf)" style={{ flex: 1 }} />
                 <select value={newDocCategory} onChange={e => setNewDocCategory(e.target.value as typeof newDocCategory)}>
                   <option value="pdf">PDF</option>
                   <option value="brochure">Brochure</option>
@@ -699,20 +751,62 @@ export function BusinessDnaPanel({
                 <button
                   type="button"
                   className="secondary-button"
-                  onClick={() => {
-                    if (!newDocName.trim()) return
-                    markHuman('documents')
-                    setDraft({
-                      ...draft,
-                      documents: [
-                        ...draft.documents,
-                        { id: `doc-${Date.now()}`, name: newDocName.trim(), category: newDocCategory, status: 'uploaded', summary: 'Submitted during Business DNA onboarding.' },
-                      ],
-                    })
-                    setNewDocName('')
+                  disabled={uploadingDoc || (!selectedFile && !newDocName.trim())}
+                  onClick={async () => {
+                    if (!selectedFile && !newDocName.trim()) return
+                    setUploadingDoc(true)
+                    try {
+                      markHuman('documents')
+                      let uploaded: { id: string; title: string; download_url?: string; file_size?: number }
+                      if (selectedFile) {
+                        const fd = new FormData()
+                        fd.append('file', selectedFile)
+                        fd.append('title', newDocName.trim() || selectedFile.name)
+                        fd.append('category', newDocCategory)
+                        uploaded = await api<{ id: string; title: string; download_url?: string; file_size?: number }>('/documents/upload', {
+                          method: 'POST',
+                          headers: mode === 'admin' ? { 'X-Workspace-Id': workspaceId } : undefined,
+                          body: fd,
+                        })
+                      } else {
+                        uploaded = await api<{ id: string; title: string; download_url?: string; file_size?: number }>('/documents/upload', {
+                          method: 'POST',
+                          headers: mode === 'admin' ? { 'X-Workspace-Id': workspaceId } : undefined,
+                          body: JSON.stringify({
+                            title: newDocName.trim(),
+                            filename: newDocName.trim(),
+                            category: newDocCategory,
+                            content: `Business DNA document (${newDocCategory}): ${newDocName.trim()}`,
+                          }),
+                        })
+                      }
+                      const nextDraft = {
+                        ...draft,
+                        documents: [
+                          ...draft.documents,
+                          {
+                            id: uploaded.id,
+                            name: uploaded.title || newDocName.trim(),
+                            category: newDocCategory,
+                            status: 'uploaded' as const,
+                            url: uploaded.download_url || `/api/v1/documents/${uploaded.id}/download`,
+                            summary: uploaded.file_size ? `Stored (${Math.max(1, Math.round(uploaded.file_size / 1024))} KB) & indexed for AI.` : 'Submitted during Business DNA onboarding.',
+                          },
+                        ],
+                      }
+                      setDraft(nextDraft)
+                      saveMutation.mutate({ payload: nextDraft, silent: true })
+                      setNewDocName('')
+                      setSelectedFile(null)
+                      setNotice({ type: 'success', text: 'Document uploaded to workspace storage and linked to Business DNA.' })
+                    } catch (err) {
+                      setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Document upload failed.' })
+                    } finally {
+                      setUploadingDoc(false)
+                    }
                   }}
                 >
-                  <Plus size={14} /> Attach Document
+                  {uploadingDoc ? <LoaderCircle className="spin" size={14} /> : <Plus size={14} />} Upload Document
                 </button>
               </div>
             </div>

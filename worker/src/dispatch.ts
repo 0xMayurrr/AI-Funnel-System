@@ -1,6 +1,7 @@
 import { ResendEmailProvider } from './email-provider.ts'
 import { sendMetaWhatsAppMessage, type IntegrationsEnv } from './integrations.ts'
 import { computeRetryBackoffMinutes, evaluateAutomationPolicy } from '../../packages/automations/src/index.ts'
+import { logEvent } from './logger.ts'
 import type { SupabaseEnv } from './supabase.ts'
 
 type DispatchEnv = SupabaseEnv & IntegrationsEnv & {
@@ -39,7 +40,10 @@ export async function dispatchDueActions(env: DispatchEnv) {
     try {
       const [leadRows, wsRows] = await Promise.all([
         db<DbLead[]>(env, `/rest/v1/leads?select=id,name,email_normalized,phone,whatsapp_number,company,communication_preferences&id=eq.${action.payload.lead_id}&workspace_id=eq.${action.workspace_id}&limit=1`),
-        db<Array<{ is_demo?: boolean }>>(env, `/rest/v1/workspaces?select=is_demo&id=eq.${action.workspace_id}&limit=1`).catch(() => []),
+        db<Array<{ is_demo?: boolean }>>(env, `/rest/v1/workspaces?select=is_demo&id=eq.${action.workspace_id}&limit=1`).catch((err) => {
+          logEvent('warn', 'dispatch_workspace_lookup_failed', { workspaceId: action.workspace_id, actionId: action.id, error: err })
+          return []
+        }),
       ])
       const lead = leadRows[0]
       if (!lead) throw Object.assign(new Error('Lead record was removed.'), { permanent: true })

@@ -14,10 +14,21 @@ export interface BusinessDnaRecord {
   dna: BusinessDnaInput
   conflicts: DnaConflict[]
   completeness_score: number
+  approved_version?: number
   client_approved_at?: string | null
   admin_approved_at?: string | null
   admin_review_notes?: string
   updated_at: string
+}
+
+export interface BusinessDnaVersionSnapshot {
+  id: string
+  workspace_id: string
+  version: number
+  dna_payload: BusinessDnaInput
+  status: 'approved' | 'superseded'
+  created_by?: string | null
+  created_at: string
 }
 
 export function analyzeBusinessDna(dna: BusinessDnaInput): {

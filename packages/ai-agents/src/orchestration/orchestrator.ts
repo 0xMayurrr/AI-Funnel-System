@@ -152,6 +152,7 @@ function buildAgentExecutionGraph() {
         agentVersion: entry?.version ?? '1.0.0',
         promptVersion: AGENT_PROMPTS[state.agentName].version,
         model: state.ctx.model,
+        dnaVersion: state.ctx.dnaVersion ?? null,
         leadId: state.meta?.leadId,
         conversationId: state.meta?.conversationId,
         output: state.result.output,

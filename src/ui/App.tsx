@@ -2,6 +2,9 @@ import { Suspense, lazy, useEffect, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { Command, Check, LockKeyhole, ArrowRight, LoaderCircle, Sparkles } from 'lucide-react'
 import { PageShellSkeleton } from './components/SkeletonLoader'
+import { api, defaultApiClient } from '../lib/api-client'
+
+export { api }
 
 const LoginPage = lazy(() => import('./login/LoginPage').then(m => ({ default: m.LoginPage })))
 const ClientPortal = lazy(() => import('./client/ClientPortal').then(m => ({ default: m.ClientPortal })))
@@ -17,67 +20,7 @@ type FunnelField = {
   validation?: Record<string, unknown>
 }
 
-const getToken = () =>
-  sessionStorage.getItem('buildicy_access_token') ?? localStorage.getItem('buildicy_access_token')
-const getRefreshToken = () =>
-  sessionStorage.getItem('buildicy_refresh_token') ?? localStorage.getItem('buildicy_refresh_token')
-const getWorkspaceId = () =>
-  sessionStorage.getItem('buildicy_workspace_id') ?? localStorage.getItem('buildicy_workspace_id')
-
-const persistTokens = (accessToken: string, refreshToken?: string) => {
-  sessionStorage.setItem('buildicy_access_token', accessToken)
-  localStorage.setItem('buildicy_access_token', accessToken)
-  if (refreshToken) {
-    sessionStorage.setItem('buildicy_refresh_token', refreshToken)
-    localStorage.setItem('buildicy_refresh_token', refreshToken)
-  }
-}
-
-export const api = async <T,>(path: string, init?: RequestInit): Promise<T> => {
-  const token = getToken()
-  const request = (authToken: string | null) =>
-    fetch(`/api/v1${path}`, {
-      ...init,
-      headers: {
-        'Content-Type': 'application/json',
-        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-        ...(getWorkspaceId() ? { 'X-Workspace-Id': getWorkspaceId()! } : {}),
-        ...init?.headers,
-      },
-    })
-  let response = await request(token)
-  if (response.status === 401 && getRefreshToken() && path !== '/auth/refresh') {
-    const refreshed = await fetch('/api/v1/auth/refresh', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refresh_token: getRefreshToken() }),
-    })
-    if (refreshed.ok) {
-      const data = (await refreshed.json()).data
-      persistTokens(data.access_token, data.refresh_token)
-      response = await request(data.access_token)
-    } else {
-      // Refresh failed — clear all auth state so UI redirects to login
-      sessionStorage.clear()
-      localStorage.removeItem('buildicy_access_token')
-      localStorage.removeItem('buildicy_refresh_token')
-      localStorage.removeItem('buildicy_workspace_id')
-      window.location.href = '/login'
-      return undefined as T
-    }
-  }
-  const payload = await response.json().catch(() => ({}))
-  if (!response.ok) {
-    const error = new Error(payload.error?.message ?? 'The request could not be completed.') as Error & {
-      code?: string
-      status?: number
-    }
-    error.code = payload.error?.code
-    error.status = response.status
-    throw error
-  }
-  return payload.data as T
-}
+const getToken = () => defaultApiClient.getToken()
 
 export default function App() {
   const [routePath, setRoutePath] = useState(() => window.location.pathname)
@@ -97,7 +40,7 @@ export default function App() {
     return inSession || hasToken
   })
   const [currentRole, setCurrentRole] = useState<'client' | 'admin'>(() => {
-    const stored = sessionStorage.getItem('buildicy_role') as 'client' | 'admin' | null
+    const stored = (sessionStorage.getItem('buildicy_role') ?? localStorage.getItem('buildicy_role')) as 'client' | 'admin' | null
     if (stored) return stored
     if (window.location.pathname === '/admin' || window.location.search.includes('view=admin')) return 'admin'
     return 'client'
@@ -114,6 +57,60 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPop)
   }, [])
 
+  const [authReady, setAuthReady] = useState(() => !isLoggedIn)
+
+  useEffect(() => {
+    if (!isLoggedIn) {
+      setAuthReady(true)
+      return
+    }
+    const token = getToken()
+    if (!token) {
+      setAuthReady(true)
+      return
+    }
+    let cancelled = false
+    fetch('/api/v1/auth/me', {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then(async res => {
+        if (cancelled) return
+        if (res.status === 401) {
+          defaultApiClient.clearAuthStorage()
+          setIsLoggedIn(false)
+          return
+        }
+        // Non-401 errors (e.g. 403 RLS, 503 network) — keep session alive, don't log out
+        if (!res.ok) {
+          const savedRole = localStorage.getItem('buildicy_role') as 'client' | 'admin' | null
+          if (savedRole) setCurrentRole(savedRole)
+          return
+        }
+        const json = (await res.json()) as { data?: { email?: string; workspaceId?: string | null; isPlatformAdmin?: boolean } }
+        const me = json.data
+        if (!me) return
+        const resolvedRole: 'admin' | 'client' = me.isPlatformAdmin ? 'admin' : 'client'
+        sessionStorage.setItem('buildicy_role', resolvedRole)
+        localStorage.setItem('buildicy_role', resolvedRole)
+        setCurrentRole(resolvedRole)
+        if (me.email) sessionStorage.setItem('buildicy_user_email', me.email)
+        if (me.workspaceId) {
+          sessionStorage.setItem('buildicy_workspace_id', me.workspaceId)
+          localStorage.setItem('buildicy_workspace_id', me.workspaceId)
+        } else if (resolvedRole === 'admin') {
+          sessionStorage.removeItem('buildicy_workspace_id')
+          localStorage.removeItem('buildicy_workspace_id')
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setAuthReady(true)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [isLoggedIn])
+
   if (routePath.startsWith('/public/')) {
     return <PublicFunnel slug={routePath.split('/')[2] ?? ''} onNavigateHome={() => navigate('/')} />
   }
@@ -125,16 +122,7 @@ export default function App() {
   }
 
   const handleSignOut = () => {
-    sessionStorage.removeItem('buildicy_logged_in')
-    sessionStorage.removeItem('buildicy_role')
-    sessionStorage.removeItem('buildicy_user_email')
-    sessionStorage.removeItem('buildicy_access_token')
-    sessionStorage.removeItem('buildicy_refresh_token')
-    sessionStorage.removeItem('buildicy_workspace_id')
-    localStorage.removeItem('buildicy_access_token')
-    localStorage.removeItem('buildicy_refresh_token')
-    localStorage.removeItem('buildicy_workspace_id')
-    localStorage.removeItem('buildicy_role')
+    void defaultApiClient.signOut()
     setIsLoggedIn(false)
     navigate('/')
   }
@@ -167,6 +155,10 @@ export default function App() {
         />
       </Suspense>
     )
+  }
+
+  if (!authReady) {
+    return <PageShellSkeleton />
   }
 
   if (currentRole === 'admin') {

@@ -7,6 +7,7 @@ import {
   visitorEventSchema,
 } from '../../packages/contracts/src/index.ts'
 import {
+  AgentPolicyError,
   executeAgent,
   getAgentRegistry,
   runLeadPipelineGraph,
@@ -24,6 +25,9 @@ import {
   evaluateAutomationPolicy,
 } from '../../packages/automations/src/index.ts'
 import { maybeCreateAIProvider } from './ai-provider.ts'
+import { resolveApprovedBusinessDnaSnapshot, type MemoryDnaVersionRecord } from './dna-snapshot.ts'
+import { persistQualificationEvaluation, type MemoryQualificationRecord } from './qualification-store.ts'
+import { getRequestId, logEvent } from './logger.ts'
 import { configured, supabaseRequest, supabaseServiceRequest, type SupabaseEnv } from './supabase.ts'
 
 export type PlatformRouteDeps<TEnv extends SupabaseEnv> = {
@@ -36,7 +40,10 @@ export type PlatformRouteDeps<TEnv extends SupabaseEnv> = {
   memoryConversations: Array<Record<string, any>>
   memoryAppointments: Array<Record<string, any>>
   memoryBusinessDna: Record<string, any>
+  memoryBusinessDnaVersions: Record<string, MemoryDnaVersionRecord[]>
   memoryKnowledgeDocs: Array<{ workspace_id: string; title: string; content: string; approved: boolean }>
+  memoryQualificationEvaluations: MemoryQualificationRecord[]
+  recordNotification?: (env: TEnv, workspaceId: string, type: string, title: string, body: string) => Promise<void>
 }
 
 export type CampaignItem = {
@@ -168,23 +175,35 @@ export function createPlatformRoutes<TEnv extends SupabaseEnv>(deps: PlatformRou
     env: TEnv & AIProviderEnv,
     actor: { userId: string; workspaceId: string; accessToken: string },
     model?: string,
-    thinkingEffort?: ThinkingEffort
+    thinkingEffort?: ThinkingEffort,
+    requestId?: string
   ) {
-    let dnaRecord = deps.memoryBusinessDna[actor.workspaceId]
     let knowledgeSnippets = deps.memoryKnowledgeDocs
       .filter(d => d.workspace_id === actor.workspaceId && d.approved)
       .map(d => ({ title: d.title, content: d.content }))
 
     if (configured(env)) {
-      const [dnaRows, kdRows] = await Promise.all([
-        supabaseRequest<Array<Record<string, unknown>>>(env, actor.accessToken, `/rest/v1/business_dna_profiles?select=status,dna_payload&workspace_id=eq.${actor.workspaceId}&limit=1`).catch(() => []),
-        supabaseRequest<Array<{ title: string; content: string }>>(env, actor.accessToken, `/rest/v1/knowledge_documents?select=title,content&workspace_id=eq.${actor.workspaceId}&approved=eq.true&limit=20`).catch(() => []),
-      ])
-      if (dnaRows[0]) {
-        dnaRecord = { status: dnaRows[0].status, dna: dnaRows[0].dna_payload }
-      }
-      knowledgeSnippets = kdRows
+      knowledgeSnippets = await supabaseRequest<Array<{ title: string; content: string }>>(
+        env,
+        actor.accessToken,
+        `/rest/v1/knowledge_documents?select=title,content&workspace_id=eq.${actor.workspaceId}&approved=eq.true&limit=20`
+      ).catch((err) => {
+        logEvent('warn', 'knowledge_snippets_fetch_failed', {
+          requestId,
+          workspaceId: actor.workspaceId,
+          error: err,
+        })
+        return []
+      })
     }
+
+    const dnaResolution = await resolveApprovedBusinessDnaSnapshot({
+      env,
+      accessToken: actor.accessToken,
+      workspaceId: actor.workspaceId,
+      memoryBusinessDna: deps.memoryBusinessDna,
+      memoryBusinessDnaVersions: deps.memoryBusinessDnaVersions,
+    })
 
     const provider = maybeCreateAIProvider(env)
     return {
@@ -192,8 +211,11 @@ export function createPlatformRoutes<TEnv extends SupabaseEnv>(deps: PlatformRou
       actorUserId: actor.userId,
       model: model || 'gpt-4o-mini',
       provider,
-      businessDna: dnaRecord?.dna,
-      dnaApproved: dnaRecord?.status === 'approved',
+      businessDna: dnaResolution.ok ? dnaResolution.dna : undefined,
+      dnaApproved: dnaResolution.ok,
+      dnaVersion: dnaResolution.ok ? dnaResolution.version : null,
+      dnaWorkspaceId: actor.workspaceId,
+      dnaStatus: dnaResolution.ok ? 'approved' : dnaResolution.status,
       knowledgeSnippets,
       thinkingEffort,
     }
@@ -209,8 +231,19 @@ export function createPlatformRoutes<TEnv extends SupabaseEnv>(deps: PlatformRou
           pipelineType?: 'lead' | 'onboarding' | 'recovery'
           model?: string
           thinkingEffort?: ThinkingEffort
+          workspaceId?: string
+          workspace_id?: string
+          idempotencyKey?: string
         }
-      const ctx = await buildActorAgentContext(env, actor, body.model, body.thinkingEffort)
+      const requestedWorkspaceId = body.workspaceId ?? body.workspace_id
+      if (requestedWorkspaceId && requestedWorkspaceId !== actor.workspaceId) {
+        throw new AgentPolicyError(
+          'Cross-workspace execution context override is forbidden.',
+          'DNA_WORKSPACE_MISMATCH',
+          403
+        )
+      }
+      const ctx = await buildActorAgentContext(env, actor, body.model, body.thinkingEffort, getRequestId(c))
 
       if (body.pipelineType === 'onboarding') {
         const result = await runOnboardingPipelineGraph(ctx, {
@@ -240,14 +273,41 @@ export function createPlatformRoutes<TEnv extends SupabaseEnv>(deps: PlatformRou
         return c.json({ data: result }, 201)
       }
 
+      let resolvedLeadRecord: Record<string, any> | undefined
+      if (body.leadId) {
+        if (!configured(env)) {
+          resolvedLeadRecord = deps.memoryLeads.find(l => l.id === body.leadId && l.workspace_id === actor.workspaceId)
+          if (!resolvedLeadRecord) {
+            return c.json({ error: { code: 'LEAD_NOT_FOUND', message: 'Lead not found in this workspace.' } }, 404)
+          }
+        } else {
+          const rows = await supabaseRequest<Array<Record<string, any>>>(
+            env,
+            actor.accessToken,
+            `/rest/v1/leads?select=id,name,email_normalized,phone_normalized,company,source,status,communication_preferences&id=eq.${encodeURIComponent(body.leadId)}&workspace_id=eq.${actor.workspaceId}&limit=1`
+          )
+          if (!rows[0]) {
+            return c.json({ error: { code: 'LEAD_NOT_FOUND', message: 'Lead not found in this workspace.' } }, 404)
+          }
+          resolvedLeadRecord = rows[0]
+        }
+      }
+
+      const prefs = (resolvedLeadRecord?.communication_preferences ?? {}) as Record<string, unknown>
       const result = await runLeadPipelineGraph(ctx, {
         leadId: body.leadId,
         conversationId: body.conversationId,
-        leadName: body.leadName || 'Prospect',
-        serviceInquiry: body.serviceInquiry || '',
-        budgetNumeric: body.budgetNumeric,
+        leadName: body.leadName || String(resolvedLeadRecord?.name ?? 'Prospect'),
+        email: body.email ?? (typeof resolvedLeadRecord?.email === 'string' ? resolvedLeadRecord.email : typeof resolvedLeadRecord?.email_normalized === 'string' ? resolvedLeadRecord.email_normalized : undefined),
+        phone: body.phone ?? (typeof resolvedLeadRecord?.phone === 'string' ? resolvedLeadRecord.phone : typeof resolvedLeadRecord?.phone_normalized === 'string' ? resolvedLeadRecord.phone_normalized : undefined),
+        serviceInquiry: body.serviceInquiry ?? String(resolvedLeadRecord?.service ?? prefs.service ?? resolvedLeadRecord?.company ?? ''),
+        budgetText: body.budgetText ?? (typeof resolvedLeadRecord?.budget === 'string' ? resolvedLeadRecord.budget : typeof prefs.budget === 'string' ? prefs.budget : undefined),
+        budgetNumeric: body.budgetNumeric ?? (typeof resolvedLeadRecord?.budget_numeric === 'number' && resolvedLeadRecord.budget_numeric > 0 ? resolvedLeadRecord.budget_numeric : typeof prefs.budget_numeric === 'number' ? prefs.budget_numeric : undefined),
         minimumBudget: body.minimumBudget,
-        timelineDays: body.timelineDays,
+        location: body.location ?? (typeof resolvedLeadRecord?.location === 'string' ? resolvedLeadRecord.location : typeof prefs.location === 'string' ? prefs.location : undefined),
+        timelineText: body.timelineText ?? (typeof resolvedLeadRecord?.timeline === 'string' ? resolvedLeadRecord.timeline : typeof prefs.timeline === 'string' ? prefs.timeline : undefined),
+        timelineDays: body.timelineDays ?? (typeof resolvedLeadRecord?.timeline_days === 'number' && resolvedLeadRecord.timeline_days > 0 ? resolvedLeadRecord.timeline_days : typeof prefs.timeline_days === 'number' ? prefs.timeline_days : undefined),
+        financingStatus: body.financingStatus ?? (typeof resolvedLeadRecord?.financing_status === 'string' ? resolvedLeadRecord.financing_status : typeof prefs.financing_status === 'string' ? prefs.financing_status : undefined),
         answers: body.answers,
         latestMessage: body.latestMessage,
         channel: body.channel === 'email' || body.channel === 'whatsapp' || body.channel === 'web_form' || body.channel === 'web_chat' || body.channel === 'instagram' || body.channel === 'messenger'
@@ -264,6 +324,22 @@ export function createPlatformRoutes<TEnv extends SupabaseEnv>(deps: PlatformRou
         hoursSinceLastActivity: body.hoursSinceLastActivity,
         rules: body.rules,
       })
+
+      if (body.leadId && result.dnaEvaluation) {
+        const stored = await persistQualificationEvaluation({
+          env,
+          accessToken: actor.accessToken,
+          workspaceId: actor.workspaceId,
+          leadId: body.leadId,
+          evaluation: result.dnaEvaluation,
+          dnaApproved: ctx.dnaApproved,
+          idempotencyKey: body.idempotencyKey,
+          memoryQualificationEvaluations: deps.memoryQualificationEvaluations,
+          memoryLeads: deps.memoryLeads,
+        })
+        result.evaluationId = stored.id
+      }
+
       return c.json({ data: result }, 201)
     } catch (error) { return deps.errorResponse(c, error) }
   })
@@ -278,8 +354,16 @@ export function createPlatformRoutes<TEnv extends SupabaseEnv>(deps: PlatformRou
 
     try {
       const actor = await deps.requireActor(c, 'leads.manage')
-      const body = await c.req.json().catch(() => ({})) as { input?: Record<string, unknown>; leadId?: string; conversationId?: string; model?: string; thinkingEffort?: ThinkingEffort }
-      const ctx = await buildActorAgentContext(env, actor, body.model, body.thinkingEffort)
+      const body = await c.req.json().catch(() => ({})) as { input?: Record<string, unknown>; leadId?: string; conversationId?: string; model?: string; thinkingEffort?: ThinkingEffort; workspaceId?: string; workspace_id?: string }
+      const requestedWorkspaceId = body.workspaceId ?? body.workspace_id
+      if (requestedWorkspaceId && requestedWorkspaceId !== actor.workspaceId) {
+        throw new AgentPolicyError(
+          'Cross-workspace execution context override is forbidden.',
+          'DNA_WORKSPACE_MISMATCH',
+          403
+        )
+      }
+      const ctx = await buildActorAgentContext(env, actor, body.model, body.thinkingEffort, getRequestId(c))
 
       const execution = await executeAgent(
         agentName,
@@ -307,7 +391,14 @@ export function createPlatformRoutes<TEnv extends SupabaseEnv>(deps: PlatformRou
             latency_ms: execution.latencyMs,
             validation_status: execution.validationStatus,
           }),
-        }).catch(() => null)
+        }).catch((err) => {
+          logEvent('warn', 'agent_execution_log_failed', {
+            requestId: getRequestId(c),
+            workspaceId: execution.workspaceId,
+            agentName: execution.agentName,
+            error: err,
+          })
+        })
       } else {
         memoryAgentExecutions.unshift(execution)
       }
@@ -533,37 +624,39 @@ export function createPlatformRoutes<TEnv extends SupabaseEnv>(deps: PlatformRou
     if (!parsed.success) return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid visitor event payload.' } }, 422)
 
     if (configured(env)) {
-      const wsRows = await supabaseServiceRequest<Array<{ id: string }>>(env, `/rest/v1/workspaces?select=id&slug=eq.${encodeURIComponent(parsed.data.workspace_slug)}&status=eq.active&limit=1`).catch(() => [])
-      const wsId = wsRows[0]?.id
-      if (!wsId) return c.json({ error: { code: 'WORKSPACE_NOT_FOUND', message: 'Workspace not found.' } }, 404)
-      const sessions = await supabaseServiceRequest<Array<{ id: string }>>(env, '/rest/v1/visitor_sessions?on_conflict=workspace_id,session_key', {
-        method: 'POST',
-        headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
-        body: JSON.stringify({
-          workspace_id: wsId,
-          session_key: parsed.data.session_key,
-          utm_source: parsed.data.utm_source ?? null,
-          utm_medium: parsed.data.utm_medium ?? null,
-          utm_campaign: parsed.data.utm_campaign ?? null,
-          referrer_url: parsed.data.referrer_url ?? null,
-          landing_url: parsed.data.page_url ?? null,
-          consent_granted: parsed.data.consent_granted,
-        }),
-      })
-      const sessionId = sessions[0]?.id
-      if (sessionId) {
-        await supabaseServiceRequest(env, '/rest/v1/visitor_events', {
+      try {
+        const wsRows = await supabaseServiceRequest<Array<{ id: string }>>(env, `/rest/v1/workspaces?select=id&slug=eq.${encodeURIComponent(parsed.data.workspace_slug)}&status=eq.active&limit=1`)
+        const wsId = wsRows[0]?.id
+        if (!wsId) return c.json({ error: { code: 'WORKSPACE_NOT_FOUND', message: 'Workspace not found.' } }, 404)
+        const sessions = await supabaseServiceRequest<Array<{ id: string }>>(env, '/rest/v1/visitor_sessions?on_conflict=workspace_id,session_key', {
           method: 'POST',
+          headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
           body: JSON.stringify({
             workspace_id: wsId,
-            session_id: sessionId,
-            event_type: parsed.data.event_type,
-            page_url: parsed.data.page_url ?? null,
-            event_metadata: parsed.data.metadata,
+            session_key: parsed.data.session_key,
+            utm_source: parsed.data.utm_source ?? null,
+            utm_medium: parsed.data.utm_medium ?? null,
+            utm_campaign: parsed.data.utm_campaign ?? null,
+            referrer_url: parsed.data.referrer_url ?? null,
+            landing_url: parsed.data.page_url ?? null,
+            consent_granted: parsed.data.consent_granted,
           }),
         })
-      }
-      return c.json({ data: { recorded: true, anonymous: true, session_id: sessionId } }, 201)
+        const sessionId = sessions[0]?.id
+        if (sessionId) {
+          await supabaseServiceRequest(env, '/rest/v1/visitor_events', {
+            method: 'POST',
+            body: JSON.stringify({
+              workspace_id: wsId,
+              session_id: sessionId,
+              event_type: parsed.data.event_type,
+              page_url: parsed.data.page_url ?? null,
+              event_metadata: parsed.data.metadata,
+            }),
+          })
+        }
+        return c.json({ data: { recorded: true, anonymous: true, session_id: sessionId } }, 201)
+      } catch (error) { return deps.errorResponse(c, error) }
     }
 
     let session = memoryVisitorSessions.find(s => s.session_key === parsed.data.session_key)
@@ -657,6 +750,7 @@ export function createPlatformRoutes<TEnv extends SupabaseEnv>(deps: PlatformRou
           body: JSON.stringify({ ...parsed.data, completed_at: completedAt ?? null }),
         })
         if (!rows[0]) return c.json({ error: { code: 'NOT_FOUND', message: 'Task not found.' } }, 404)
+        await deps.recordNotification?.(env, actor.workspaceId, 'task_updated', `Task ${parsed.data.status}: ${String(rows[0].title ?? 'Follow-up Task')}`, parsed.data.outcome_notes || `Task marked as ${parsed.data.status}.`)
         return c.json({ data: rows[0] })
       }
       const task = memoryTasks.find(t => t.id === id && t.workspace_id === actor.workspaceId)
@@ -664,6 +758,7 @@ export function createPlatformRoutes<TEnv extends SupabaseEnv>(deps: PlatformRou
       task.status = parsed.data.status
       task.outcome = parsed.data.outcome
       task.outcome_notes = parsed.data.outcome_notes
+      await deps.recordNotification?.(env, actor.workspaceId, 'task_updated', `Task ${task.status}: ${task.title}`, task.outcome_notes || `Task marked as ${task.status}.`)
       return c.json({ data: task })
     } catch (error) { return deps.errorResponse(c, error) }
   })
@@ -698,6 +793,7 @@ export function createPlatformRoutes<TEnv extends SupabaseEnv>(deps: PlatformRou
             priority: 'high',
           }),
         })
+        await deps.recordNotification?.(env, actor.workspaceId, 'handover', 'Human Handover Requested', parsed.data.reason)
         return c.json({ data: { status: 'waiting_human', ai_paused: true, task: taskRows[0] ?? null } })
       }
 
@@ -720,6 +816,7 @@ export function createPlatformRoutes<TEnv extends SupabaseEnv>(deps: PlatformRou
         created_at: now,
       }
       memoryTasks.unshift(task)
+      await deps.recordNotification?.(env, actor.workspaceId, 'handover', 'Human Handover Requested', parsed.data.reason)
       return c.json({ data: { status: 'waiting_human', ai_paused: true, task } })
     } catch (error) { return deps.errorResponse(c, error) }
   })
