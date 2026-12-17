@@ -30,7 +30,7 @@ import {
   parseTimelineDays,
   type ApprovedDnaResolution,
 } from '../../packages/ai-core/src/dna-qualification.ts'
-import { configured, isDemoMode, query, supabaseAuth, supabaseRequest, supabaseServiceRequest, supabaseStorageRequest, SupabaseHttpError, workspaceActor, type SupabaseEnv } from './supabase.ts'
+import { configured, isDemoMode, supabaseAuth, supabaseRequest, supabaseServiceRequest, supabaseStorageRequest, SupabaseHttpError, workspaceActor, type SupabaseEnv } from './supabase.ts'
 import { type AIProviderEnv } from '../../packages/ai-core/src/index.ts'
 import { executeAgent } from '../../packages/ai-agents/src/index.ts'
 import { createAIProvider, hasConfiguredAIProvider, maybeCreateAIProvider, resolveAIProviderCredentials } from './ai-provider.ts'
@@ -43,12 +43,37 @@ import {
   type ComposioEnv,
 } from './composio.ts'
 import { assertLeadStageTransition, calculateRecoveryScore, detectLeadLeakage } from '../../packages/workflow-core/src/index.ts'
+import {
+  getWorkspaceBookingConfig,
+  normalizeAppointmentStatus,
+  recordAppointmentHistory,
+  validateAppointmentTransition,
+  validateBookingRequestAgainstConfig,
+  verifyLeadBookingEligibility,
+  type AppointmentHistoryRecord,
+  type WorkspaceBookingConfig,
+} from './booking.ts'
+import { createBookingRoutes } from './booking-routes.ts'
 import { sendMetaWhatsAppMessage, syncLeadToAllConfiguredCRMs, type IntegrationsEnv } from './integrations.ts'
 import { createPlatformRoutes } from './platform-routes.ts'
 import { resolveApprovedBusinessDnaSnapshot } from './dna-snapshot.ts'
 import { persistQualificationEvaluation, type MemoryQualificationRecord } from './qualification-store.ts'
 import { getRequestId, logEvent, requestCorrelationMiddleware } from './logger.ts'
 import { createRateLimitMiddleware, RATE_LIMIT_POLICIES } from './rate-limit.ts'
+import { createLeadRoutes } from './lead-routes.ts'
+import {
+  createNotificationRoutes,
+  persistWorkspaceNotification,
+  type WorkspaceNotificationRecord,
+} from './notification-service.ts'
+import { createSchedulerRoutes, getWorkspaceReminderConfig } from './scheduler-routes.ts'
+import {
+  cancelEntityScheduledActions,
+  isValidIanaTimezone,
+  scheduleAppointmentReminders,
+  type ReminderConfig,
+  type ScheduledActionRecord,
+} from './scheduler.ts'
 
 type Env = SupabaseEnv & IntegrationsEnv & AIProviderEnv & ScraperEnv & ComposioEnv & { SUPABASE_SERVICE_ROLE_KEY?: string; APP_ORIGIN?: string; DEMO_MODE?: string; RESEND_API_KEY?: string; RESEND_FROM_EMAIL?: string; MAX_ACTION_ATTEMPTS?: string; MAX_SEQUENCE_STEPS?: string; TELEPHONY_WEBHOOK_SECRET?: string }
 type Lead = {
@@ -80,8 +105,20 @@ type Lead = {
   financing_status?: string
   assigned_agent_id?: string
   assigned_agent_name?: string
+  external_source_id?: string | null
+  preferred_channel?: string
+  currency?: string
+  requirements?: string | null
+  qualification_status?: string
+  booking_status?: string
+  closure_reason?: string | null
+  archived_at?: string | null
+  is_duplicate?: boolean
+  duplicate_of_id?: string | null
+  opt_out?: boolean
   crm_sync_status?: 'synced' | 'pending' | 'failed'
   last_activity_at?: string
+  updated_at?: string
   override_reason?: string
   overridden_by?: string
   overridden_at?: string
@@ -115,6 +152,7 @@ type AppointmentItem = {
   workspace_id: string
   lead_id: string
   lead_name: string
+  timezone?: string
   agent_id: string
   agent_name: string
   property_title: string
@@ -1160,6 +1198,14 @@ app.delete('/integrations/composio/accounts/:id', async (c) => {
     const env = localEnv(c.env)
     const id = c.req.param('id')
     const result = await disconnectComposioConnection(env, actor.workspaceId, id)
+    await recordWorkspaceNotification(
+      env,
+      actor.workspaceId,
+      'integration_failed',
+      'Integration Disconnected',
+      `Connected account ${id} was disconnected from your workspace.`,
+      { recipientScope: 'all', entityType: 'integration', entityId: id, idempotencyKey: `int-disc:${id}`, requestId: getRequestId(c) }
+    )
     return c.json({ data: result })
   } catch (error) { return errorResponse(c, error) }
 })
@@ -1643,13 +1689,22 @@ app.post('/public/contact', async (c) => {
           })
         })
         if (insertedRows[0]?.id) {
+          const newLeadId = String(insertedRows[0].id)
+          await recordWorkspaceNotification(
+            env,
+            targetWorkspaceId,
+            'enquiry_received',
+            `New Enquiry: ${parsed.data.name}`,
+            'Submitted consultation enquiry via website.',
+            { recipientScope: 'workspace', entityType: 'lead', entityId: newLeadId, idempotencyKey: `enquiry:${newLeadId}`, requestId: getRequestId(c) }
+          )
           await autoQualifyLeadRecord(env, targetWorkspaceId, {
-            leadId: String(insertedRows[0].id),
+            leadId: newLeadId,
             name: parsed.data.name,
             email: parsed.data.email.toLowerCase(),
             serviceInquiry: parsed.data.message,
           }).catch((err) => {
-            logEvent('warn', 'auto_qualify_failed', { requestId: getRequestId(c), workspaceId: targetWorkspaceId, leadId: String(insertedRows[0].id), source: 'public_contact', error: err })
+            logEvent('warn', 'auto_qualify_failed', { requestId: getRequestId(c), workspaceId: targetWorkspaceId, leadId: newLeadId, source: 'public_contact', error: err })
           })
         }
       }
@@ -1680,6 +1735,14 @@ app.post('/public/contact', async (c) => {
     }]
   }
   memoryLeads.unshift(newLead)
+  await recordWorkspaceNotification(
+    env,
+    demoWorkspace,
+    'enquiry_received',
+    `New Enquiry: ${newLead.name}`,
+    'Submitted consultation enquiry via website.',
+    { recipientScope: 'workspace', entityType: 'lead', entityId: newLead.id, idempotencyKey: `enquiry:${newLead.id}`, requestId: getRequestId(c) }
+  )
   await autoQualifyLeadRecord(env, demoWorkspace, {
     leadId: newLead.id,
     name: newLead.name,
@@ -1716,6 +1779,14 @@ app.post('/public/funnels/:slug/submissions', async (c) => {
       const data = await supabaseRequest<{ lead_id?: string; workspace_id?: string }>(env, undefined, '/rest/v1/rpc/submit_public_funnel', { method: 'POST', body: JSON.stringify({ requested_slug: c.req.param('slug'), submitted_answers: { ...parsed.data.answers, consent: true }, consented: true, request_fingerprint: fingerprint, request_key: c.req.header('Idempotency-Key') ?? null }) })
       if (data?.lead_id && data?.workspace_id) {
         const ans = parsed.data.answers
+        await recordWorkspaceNotification(
+          env,
+          data.workspace_id,
+          'enquiry_received',
+          `New Funnel Enquiry: ${String(ans.name ?? 'Prospect')}`,
+          `Enquiry submitted via funnel "${c.req.param('slug')}".`,
+          { recipientScope: 'workspace', entityType: 'lead', entityId: data.lead_id, idempotencyKey: `enquiry:${data.lead_id}`, requestId: getRequestId(c) }
+        )
         await autoQualifyLeadRecord(env, data.workspace_id, {
           leadId: data.lead_id,
           name: String(ans.name ?? 'Prospect'),
@@ -1741,6 +1812,14 @@ app.post('/public/funnels/:slug/submissions', async (c) => {
   const email = parsed.data.email.trim().toLowerCase()
   let lead = memoryLeads.find((item) => item.workspace_id === funnel.workspace_id && item.email === email)
   if (!lead) { lead = { id: crypto.randomUUID(), workspace_id: funnel.workspace_id, ...parsed.data, email, status: 'new', source: funnel.slug, created_at: new Date().toISOString() }; memoryLeads.unshift(lead) }
+  await recordWorkspaceNotification(
+    env,
+    funnel.workspace_id,
+    'enquiry_received',
+    `New Funnel Enquiry: ${lead.name}`,
+    `Enquiry submitted via funnel "${funnel.slug}".`,
+    { recipientScope: 'workspace', entityType: 'lead', entityId: lead.id, idempotencyKey: `enquiry:${lead.id}`, requestId: getRequestId(c) }
+  )
   await autoQualifyLeadRecord(env, funnel.workspace_id, {
     leadId: lead.id,
     name: lead.name,
@@ -1765,27 +1844,13 @@ app.get('/workspaces/current/modules', async (c) => {
   } catch (error) { return errorResponse(c, error) }
 })
 
-app.get('/leads', async (c) => {
-  const queryInput = z.object({ q: z.string().max(160).optional(), status: z.enum(['new', 'qualified', 'unqualified', 'contacted', 'booked']).optional(), limit: z.coerce.number().int().min(1).max(100).default(25), offset: z.coerce.number().int().min(0).default(0) }).safeParse(c.req.query())
-  if (!queryInput.success) return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid lead filters.' } }, 422)
-  const env = localEnv(c.env)
-  try {
-    const actor = await requireActor(c, 'leads.read', 'ai_funnel')
-    if (configured(env)) {
-      const filters: Record<string, string | number | undefined> = { select: 'id,workspace_id,name,email_normalized,company,status,source,created_at,communication_preferences', workspace_id: `eq.${actor.workspaceId}`, order: 'created_at.desc', limit: queryInput.data.limit, offset: queryInput.data.offset, status: queryInput.data.status ? `eq.${queryInput.data.status}` : undefined }
-      if (queryInput.data.q) {
-        const safeQ = queryInput.data.q.replace(/[,()*]/g, ' ').trim()
-        if (safeQ) filters.or = `(name.ilike.*${safeQ}*,email_normalized.ilike.*${safeQ}*,company.ilike.*${safeQ}*)`
-      }
-      const rows = await supabaseRequest<Array<Record<string, unknown>>>(env, actor.accessToken, `/rest/v1/leads?${query(filters)}`)
-      return c.json({ data: rows.map(mapLead), meta: { count: rows.length, offset: queryInput.data.offset, limit: queryInput.data.limit } })
-    }
-    const search = queryInput.data.q?.toLowerCase()
-    const wsLeads = memoryLeads.filter((lead) => lead.workspace_id === actor.workspaceId)
-    const leads = wsLeads.filter((lead) => (!queryInput.data.status || lead.status === queryInput.data.status) && (!search || `${lead.name} ${lead.email} ${lead.company}`.toLowerCase().includes(search))).slice(queryInput.data.offset, queryInput.data.offset + queryInput.data.limit)
-    return c.json({ data: leads, meta: { total: wsLeads.length, persistence: 'local-demo-memory' } })
-  } catch (error) { return errorResponse(c, error) }
-})
+app.route('/', createLeadRoutes({
+  localEnv,
+  requireActor,
+  errorResponse,
+  mapLead,
+  memoryLeads,
+}))
 
 app.post('/leads', async (c) => {
   const env = localEnv(c.env)
@@ -1848,6 +1913,14 @@ app.post('/leads', async (c) => {
       }).catch((err) => {
         logEvent('warn', 'auto_qualify_failed', { requestId: getRequestId(c), workspaceId: actor.workspaceId, leadId: created.id, source: 'lead_create_demo', error: err })
       })
+      await recordWorkspaceNotification(
+        env,
+        actor.workspaceId,
+        'enquiry_received',
+        `New Lead: ${created.name}`,
+        `Lead captured from ${created.source}.`,
+        { recipientScope: 'workspace', entityType: 'lead', entityId: created.id, idempotencyKey: `enquiry:${created.id}`, requestId: getRequestId(c) }
+      )
       return c.json({ data: created }, 201)
     }
     const rows = await supabaseRequest<Array<Record<string, unknown>>>(env, actor.accessToken, '/rest/v1/leads', {
@@ -1874,8 +1947,17 @@ app.post('/leads', async (c) => {
     })
     const createdRow = rows[0] ?? {}
     if (createdRow.id) {
+      const leadId = String(createdRow.id)
+      await recordWorkspaceNotification(
+        env,
+        actor.workspaceId,
+        'enquiry_received',
+        `New Lead: ${parsed.data.name}`,
+        `Lead captured from ${parsed.data.source}.`,
+        { recipientScope: 'workspace', entityType: 'lead', entityId: leadId, idempotencyKey: `enquiry:${leadId}`, requestId: getRequestId(c) }
+      )
       await autoQualifyLeadRecord(env, actor.workspaceId, {
-        leadId: String(createdRow.id),
+        leadId,
         name: parsed.data.name,
         email: parsed.data.email,
         phone: parsed.data.phone,
@@ -1887,7 +1969,7 @@ app.post('/leads', async (c) => {
         timelineDays,
         financingStatus: parsed.data.financing_status,
       }, actor.accessToken).catch((err) => {
-        logEvent('warn', 'auto_qualify_failed', { requestId: getRequestId(c), workspaceId: actor.workspaceId, leadId: String(createdRow.id), source: 'lead_create', error: err })
+        logEvent('warn', 'auto_qualify_failed', { requestId: getRequestId(c), workspaceId: actor.workspaceId, leadId, source: 'lead_create', error: err })
       })
     }
     return c.json({ data: mapLead(createdRow) }, 201)
@@ -2228,6 +2310,21 @@ app.post('/leads/:id/qualify', async (c) => {
         memoryLeads,
       })
 
+      await recordWorkspaceNotification(
+        env,
+        actor.workspaceId,
+        'qualification_completed',
+        `Lead Qualified (${evaluation.qualification_status.replace(/_/g, ' ')}): ${lead.name}`,
+        `Score: ${evaluation.score}/100 · ${evaluation.reasoning_summary.slice(0, 140)}`,
+        {
+          recipientScope: 'workspace',
+          entityType: 'lead',
+          entityId: lead.id,
+          idempotencyKey: `qualify:${storedEval.id}`,
+          requestId: getRequestId(c),
+        }
+      )
+
       return c.json({
         data: {
           ...storedEval,
@@ -2324,6 +2421,20 @@ app.post('/leads/:id/qualify', async (c) => {
     }
 
     const stored = storedRows[0] ?? {}
+    await recordWorkspaceNotification(
+      env,
+      actor.workspaceId,
+      'qualification_completed',
+      `Lead Qualified (${evaluation.qualification_status.replace(/_/g, ' ')}): ${String(lead.name ?? 'Lead')}`,
+      `Score: ${evaluation.score}/100 · ${evaluation.reasoning_summary.slice(0, 140)}`,
+      {
+        recipientScope: 'workspace',
+        entityType: 'lead',
+        entityId: String(lead.id),
+        idempotencyKey: `qualify:${String(stored.id ?? `${lead.id}:${evaluation.score}`)}`,
+        requestId: getRequestId(c),
+      }
+    )
     return c.json({
       data: {
         ...stored,
@@ -3116,18 +3227,7 @@ app.get('/workflow-executions', async (c) => {
     return c.json({ data: rows })
   } catch (error) { return errorResponse(c, error) }
 })
-app.get('/booking/config', async (c) => {
-  const env = localEnv(c.env)
-  if (!configured(env)) return c.json({ error: { code: 'AUTH_NOT_CONFIGURED', message: 'Sign in to manage booking settings.' } }, 503)
-  try { const actor = await workspaceActor(c, 'workspace.read', 'ai_funnel'); const rows = await supabaseRequest<Array<Record<string, unknown>>>(env, actor.accessToken, `/rest/v1/booking_configs?select=id,provider,booking_url,active&workspace_id=eq.${actor.workspaceId}&limit=1`); return c.json({ data: rows[0] ?? null }) } catch (error) { return errorResponse(c, error) }
-})
-app.put('/booking/config', async (c) => {
-  const env = localEnv(c.env)
-  if (!configured(env)) return c.json({ error: { code: 'AUTH_NOT_CONFIGURED', message: 'Sign in to manage booking settings.' } }, 503)
-  const parsed = z.object({ url: z.url().max(2048).refine(value => new URL(value).protocol === 'https:', 'Booking link must use HTTPS.') }).safeParse(await c.req.json().catch(() => null))
-  if (!parsed.success) return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Enter a valid HTTPS booking link.' } }, 422)
-  try { const actor = await workspaceActor(c, 'workspace.manage', 'ai_funnel'); const data = await supabaseRequest<Record<string, unknown>>(env, actor.accessToken, '/rest/v1/rpc/save_booking_link', { method: 'POST', body: JSON.stringify({ selected_workspace: actor.workspaceId, target_url: parsed.data.url }) }); return c.json({ data }) } catch (error) { return errorResponse(c, error) }
-})
+// Booking configuration & availability routes are mounted via createBookingRoutes()
 app.post('/leads/:id/booking-request', async (c) => {
   const env = localEnv(c.env)
   if (!configured(env)) return c.json({ error: { code: 'AUTH_NOT_CONFIGURED', message: 'Sign in to request a booking.' } }, 503)
@@ -3248,7 +3348,7 @@ app.post('/change-requests', async (c) => {
         created_at: new Date().toISOString()
       }
       memoryChangeRequests.unshift(newReq)
-      await recordWorkspaceNotification(env, actor.workspaceId, 'change_request_submitted', `New Change Request: ${newReq.title}`, newReq.description)
+      await recordWorkspaceNotification(env, actor.workspaceId, 'change_request_submitted', `New Change Request: ${newReq.title}`, newReq.description, { recipientScope: 'admin', entityType: 'change_request', entityId: newReq.id, idempotencyKey: `cr-sub:${newReq.id}`, requestId: getRequestId(c) })
       return c.json({ data: newReq }, 201)
     }
     const payload = {
@@ -3266,7 +3366,7 @@ app.post('/change-requests', async (c) => {
       headers: { Prefer: 'return=representation' },
       body: JSON.stringify(payload)
     })
-    await recordWorkspaceNotification(env, actor.workspaceId, 'change_request_submitted', `New Change Request: ${parsed.data.title}`, parsed.data.description)
+    await recordWorkspaceNotification(env, actor.workspaceId, 'change_request_submitted', `New Change Request: ${parsed.data.title}`, parsed.data.description, { recipientScope: 'admin', entityType: 'change_request', entityId: rows[0]?.id, idempotencyKey: rows[0]?.id ? `cr-sub:${rows[0].id}` : undefined, requestId: getRequestId(c) })
     return c.json({ data: rows[0] }, 201)
   } catch (error) { return errorResponse(c, error) }
 })
@@ -3303,9 +3403,10 @@ app.patch('/admin/change-requests/:id', async (c) => {
       await recordWorkspaceNotification(
         env,
         item.workspace_id,
-        'change_request',
+        'change_request_updated',
         `Change Request ${item.status.replace('_', ' ')}: ${item.title}`,
-        item.admin_notes || `Your request "${item.title}" is now ${item.status.replace('_', ' ')}.`
+        item.admin_notes || `Your request "${item.title}" is now ${item.status.replace('_', ' ')}.`,
+        { recipientScope: 'workspace', entityType: 'change_request', entityId: item.id, idempotencyKey: `cr-upd:${item.id}:${item.status}`, requestId: getRequestId(c) }
       )
       return c.json({ data: item })
     }
@@ -3325,9 +3426,10 @@ app.patch('/admin/change-requests/:id', async (c) => {
       await recordWorkspaceNotification(
         env,
         rows[0].workspace_id,
-        'change_request',
+        'change_request_updated',
         `Change Request ${rows[0].status.replace('_', ' ')}: ${rows[0].title}`,
-        rows[0].admin_notes || `Your request "${rows[0].title}" is now ${rows[0].status.replace('_', ' ')}.`
+        rows[0].admin_notes || `Your request "${rows[0].title}" is now ${rows[0].status.replace('_', ' ')}.`,
+        { recipientScope: 'workspace', entityType: 'change_request', entityId: rows[0].id, idempotencyKey: `cr-upd:${rows[0].id}:${rows[0].status}`, requestId: getRequestId(c) }
       )
     }
     return c.json({ data: rows[0] })
@@ -3657,18 +3759,25 @@ app.post('/leads/:id/stage', async (c) => {
         : ['CONTACTED', 'QUALIFYING'].includes(targetStage) ? 'contacted' : 'new'
       await supabaseRequest(env, actor.accessToken, `/rest/v1/leads?id=eq.${c.req.param('id')}&workspace_id=eq.${actor.workspaceId}`, {
         method: 'PATCH',
-        body: JSON.stringify({ stage: targetStage, stage_entered_at: now, status, last_activity_at: now })
+        body: JSON.stringify({ stage: targetStage, stage_entered_at: now, status, last_activity_at: now, updated_at: now })
       })
-      await supabaseRequest(env, actor.accessToken, '/rest/v1/lead_activity_logs', {
+      await supabaseRequest(env, actor.accessToken, '/rest/v1/lead_activities', {
         method: 'POST',
+        headers: { Prefer: 'return=minimal' },
         body: JSON.stringify({
           workspace_id: actor.workspaceId,
           lead_id: c.req.param('id'),
-          action: 'STAGE_CHANGED',
-          details: `Lead transitioned from ${currentStage} to ${targetStage}. Reason: ${parsed.data.reason ?? 'Automated transition'}`,
-          actor: 'Buildicy AI Engine'
+          activity_type: 'lead.status_changed',
+          details: {
+            from_stage: currentStage,
+            to_stage: targetStage,
+            status,
+            reason: parsed.data.reason ?? 'Stage transition',
+          },
+          actor_type: actor.isPlatformAdmin ? 'admin' : 'user',
+          actor_id: actor.userId,
         })
-      }).catch(() => null)
+      })
       return c.json({ data: { ...mapLead(leadRows[0]), stage: targetStage, status } })
     }
 
@@ -3723,6 +3832,7 @@ app.post('/leads/deduplicate', async (c) => {
   const parsed = z.object({
     phone: z.string().optional(),
     email: z.string().email().optional(),
+    external_source_id: z.string().trim().min(1).max(200).optional(),
     name: z.string().optional(),
     source: z.string().default('web_form'),
     budget: z.string().optional(),
@@ -3730,11 +3840,11 @@ app.post('/leads/deduplicate', async (c) => {
     property_type: z.string().optional(),
     notes: z.string().optional()
   }).safeParse(body)
-  if (!parsed.success) return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Provide phone or email to deduplicate.' } }, 422)
+  if (!parsed.success) return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Provide phone, email, or external_source_id to deduplicate.', requestId: getRequestId(c) } }, 422)
 
-  const { phone, email, name, source, budget, location, property_type, notes } = parsed.data
-  if (!phone && !email) {
-    return c.json({ error: { code: 'MISSING_IDENTIFIER', message: 'Either phone or email must be provided.' } }, 422)
+  const { phone, email, external_source_id, name, source, budget, location, property_type, notes } = parsed.data
+  if (!phone && !email && !external_source_id) {
+    return c.json({ error: { code: 'MISSING_IDENTIFIER', message: 'Either phone, email, or external_source_id must be provided.', requestId: getRequestId(c) } }, 422)
   }
 
   const env = localEnv(c.env)
@@ -3744,42 +3854,83 @@ app.post('/leads/deduplicate', async (c) => {
 
     if (configured(env)) {
       const orParts: string[] = []
-      if (email) orParts.push(`email_normalized.eq.${email.toLowerCase()}`)
-      if (phone) orParts.push(`phone_normalized.eq.${phone.replace(/\D/g, '')}`)
-      const existingRows = await supabaseRequest<Array<Record<string, unknown>>>(env, actor.accessToken, `/rest/v1/leads?select=*&workspace_id=eq.${actor.workspaceId}&or=(${orParts.join(',')})&limit=1`)
-      if (existingRows[0]) {
+      if (email) orParts.push(`email_normalized.eq.${encodeURIComponent(email.toLowerCase())}`)
+      if (phone) orParts.push(`phone_normalized.eq.${encodeURIComponent(phone.replace(/\D/g, ''))}`)
+      if (external_source_id) orParts.push(`and(source.eq.${encodeURIComponent(source)},external_source_id.eq.${encodeURIComponent(external_source_id)})`)
+      const existingRows = await supabaseRequest<Array<Record<string, unknown>>>(env, actor.accessToken, `/rest/v1/leads?select=*&workspace_id=eq.${actor.workspaceId}&archived_at=is.null&or=(${orParts.join(',')})&limit=5`)
+      if (existingRows.length === 1) {
         const existingLead = existingRows[0]
         await supabaseRequest(env, actor.accessToken, `/rest/v1/leads?id=eq.${existingLead.id}&workspace_id=eq.${actor.workspaceId}`, {
           method: 'PATCH',
-          body: JSON.stringify({ last_activity_at: now })
+          body: JSON.stringify({ last_activity_at: now, updated_at: now })
+        })
+        await supabaseRequest(env, actor.accessToken, '/rest/v1/lead_activities', {
+          method: 'POST',
+          headers: { Prefer: 'return=minimal' },
+          body: JSON.stringify({
+            workspace_id: actor.workspaceId,
+            lead_id: existingLead.id,
+            activity_type: 'lead.duplicate_detected',
+            details: { source, external_source_id: external_source_id ?? null, action: 'MERGED' },
+            actor_type: 'system',
+            actor_id: actor.userId,
+          })
         })
         return c.json({ data: { is_duplicate: true, action: 'MERGED', canonical_lead_id: existingLead.id, lead: mapLead(existingLead) } })
       }
-      const created = await supabaseRequest<Array<Record<string, unknown>>>(env, actor.accessToken, '/rest/v1/leads', {
-        method: 'POST',
-        headers: { Prefer: 'return=representation' },
-        body: JSON.stringify({
-          workspace_id: actor.workspaceId,
-          name: name || 'Inbound Prospect',
-          email_normalized: email ? email.toLowerCase() : `lead-${Date.now()}@inbound.buildicy.local`,
-          phone_normalized: phone ? phone.replace(/\D/g, '') : null,
-          company: 'Direct Prospect',
-          service: notes || `${property_type || 'Property'} inquiry in ${location || 'target area'}. Budget: ${budget || 'Not specified'}`,
-          stage: 'NEW',
-          status: 'new',
-          source,
-          communication_preferences: { email_consent: true, whatsapp_consent: true }
+      const isAmbiguous = existingRows.length > 1
+      let created: Array<Record<string, unknown>>
+      try {
+        created = await supabaseRequest<Array<Record<string, unknown>>>(env, actor.accessToken, '/rest/v1/leads', {
+          method: 'POST',
+          headers: { Prefer: 'return=representation' },
+          body: JSON.stringify({
+            workspace_id: actor.workspaceId,
+            name: name || 'Inbound Prospect',
+            email_normalized: email ? email.toLowerCase() : `lead-${Date.now()}@inbound.buildicy.local`,
+            phone_normalized: phone ? phone.replace(/\D/g, '') : null,
+            company: 'Direct Prospect',
+            requirements: notes || `${property_type || 'Property'} inquiry in ${location || 'target area'}. Budget: ${budget || 'Not specified'}`,
+            stage: 'NEW',
+            status: 'new',
+            source,
+            external_source_id: external_source_id ?? null,
+            is_duplicate: isAmbiguous,
+            duplicate_of_id: isAmbiguous ? String(existingRows[0].id) : null,
+            communication_preferences: { email_consent: true, whatsapp_consent: true }
+          })
         })
-      })
-      return c.json({ data: { is_duplicate: false, action: 'CREATED', canonical_lead_id: created[0].id, lead: mapLead(created[0]) } }, 201)
+      } catch (err) {
+        if ((err as { code?: string })?.code === '23505' && external_source_id) {
+          const raced = await supabaseRequest<Array<Record<string, unknown>>>(
+            env,
+            actor.accessToken,
+            `/rest/v1/leads?select=*&workspace_id=eq.${actor.workspaceId}&source=eq.${encodeURIComponent(source)}&external_source_id=eq.${encodeURIComponent(external_source_id)}&limit=1`
+          )
+          if (raced[0]) {
+            return c.json({ data: { is_duplicate: true, action: 'MERGED', canonical_lead_id: raced[0].id, lead: mapLead(raced[0]) } })
+          }
+        }
+        throw err
+      }
+      return c.json({
+        data: {
+          is_duplicate: isAmbiguous,
+          action: isAmbiguous ? 'FLAGGED_AMBIGUOUS' : 'CREATED',
+          canonical_lead_id: isAmbiguous ? existingRows[0].id : created[0].id,
+          lead: mapLead(created[0]),
+        }
+      }, 201)
     }
 
-    const existing = memoryLeads.find(l =>
-      l.workspace_id === actor.workspaceId && (
+    const matches = memoryLeads.filter(l =>
+      l.workspace_id === actor.workspaceId && !l.archived_at && (
         (email && l.email.toLowerCase() === email.toLowerCase()) ||
-        (phone && l.phone && l.phone.replace(/\D/g, '') === phone.replace(/\D/g, ''))
+        (phone && l.phone && l.phone.replace(/\D/g, '') === phone.replace(/\D/g, '')) ||
+        (external_source_id && l.source === source && l.external_source_id === external_source_id)
       )
     )
+    const existing = matches.length === 1 ? matches[0] : undefined
 
     if (existing) {
       if (budget && !existing.budget) existing.budget = budget
@@ -3848,6 +3999,9 @@ app.post('/leads/deduplicate', async (c) => {
       recovery_breakdown: scoreResult.breakdown,
       leakage_status: 'Recovered',
       source,
+      external_source_id: external_source_id ?? null,
+      is_duplicate: matches.length > 1,
+      duplicate_of_id: matches.length > 1 ? matches[0].id : null,
       created_at: now,
       last_activity_at: now,
       consent: true,
@@ -3972,78 +4126,7 @@ app.get('/agents', async (c) => {
   } catch (error) { return errorResponse(c, error) }
 })
 
-app.post('/leads/:id/assign', async (c) => {
-  const body = await c.req.json().catch(() => null)
-  const parsed = z.object({ agent_id: z.string() }).safeParse(body)
-  if (!parsed.success) return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Provide agent_id.' } }, 422)
-
-  const env = localEnv(c.env)
-  try {
-    const actor = await requireActor(c, 'leads.manage', 'ai_funnel')
-    const leadId = c.req.param('id')
-    if (configured(env)) {
-      const [leadRows, agentRows] = await Promise.all([
-        supabaseRequest<Array<Record<string, unknown>>>(env, actor.accessToken, `/rest/v1/leads?select=id&id=eq.${leadId}&workspace_id=eq.${actor.workspaceId}&limit=1`),
-        supabaseRequest<Array<Record<string, unknown>>>(env, actor.accessToken, `/rest/v1/agents?select=id,name,role&id=eq.${parsed.data.agent_id}&workspace_id=eq.${actor.workspaceId}&limit=1`),
-      ])
-      if (!leadRows[0]) return c.json({ error: { code: 'LEAD_NOT_FOUND', message: 'Lead not found.' } }, 404)
-      if (!agentRows[0]) return c.json({ error: { code: 'AGENT_NOT_FOUND', message: 'Agent not found.' } }, 404)
-      const updated = await supabaseRequest<Array<Record<string, unknown>>>(env, actor.accessToken, `/rest/v1/leads?id=eq.${leadId}&workspace_id=eq.${actor.workspaceId}`, {
-        method: 'PATCH',
-        headers: { Prefer: 'return=representation' },
-        body: JSON.stringify({ assigned_agent_id: parsed.data.agent_id, last_activity_at: new Date().toISOString() }),
-      })
-      return c.json({ data: { lead: mapLead(updated[0] ?? leadRows[0]), agent: agentRows[0] } })
-    }
-
-    const lead = memoryLeads.find(l => l.id === leadId && l.workspace_id === actor.workspaceId)
-    if (!lead) return c.json({ error: { code: 'LEAD_NOT_FOUND', message: 'Lead not found.' } }, 404)
-
-    const agent = memoryAgents.find(a => a.id === parsed.data.agent_id && a.workspace_id === actor.workspaceId)
-    if (!agent) return c.json({ error: { code: 'AGENT_NOT_FOUND', message: 'Agent not found.' } }, 404)
-
-    lead.assigned_agent_id = agent.id
-    lead.assigned_agent_name = agent.name
-    agent.active_leads = (agent.active_leads ?? 0) + 1
-
-    const now = new Date().toISOString()
-    lead.activity_logs = lead.activity_logs ?? []
-    lead.activity_logs.unshift({
-      id: `act-${crypto.randomUUID()}`,
-      action: 'AGENT_ASSIGNED',
-      details: `Lead assigned to closer ${agent.name} (${agent.role}).`,
-      created_at: now,
-      actor: 'Buildicy Routing Engine'
-    })
-
-    return c.json({ data: { lead, agent } })
-  } catch (error) { return errorResponse(c, error) }
-})
-
-// 6. Appointments & Site-Visit Booking
-app.get('/appointments', async (c) => {
-  try {
-    const actor = await requireActor(c, 'leads.read', 'ai_funnel')
-    const env = localEnv(c.env)
-    const leadId = c.req.query('lead_id')
-    const status = c.req.query('status')
-    if (configured(env)) {
-      const filters: Record<string, string | undefined> = {
-        select: '*',
-        workspace_id: `eq.${actor.workspaceId}`,
-        lead_id: leadId ? `eq.${leadId}` : undefined,
-        status: status ? `eq.${status.toLowerCase()}` : undefined,
-        order: 'created_at.desc'
-      }
-      const rows = await supabaseRequest<Array<Record<string, unknown>>>(env, actor.accessToken, `/rest/v1/appointments?${query(filters)}`)
-      return c.json({ data: rows })
-    }
-    let filtered = memoryAppointments.filter(a => a.workspace_id === actor.workspaceId)
-    if (leadId) filtered = filtered.filter(a => a.lead_id === leadId)
-    if (status) filtered = filtered.filter(a => a.status === status)
-    return c.json({ data: filtered })
-  } catch (error) { return errorResponse(c, error) }
-})
+// 6. Appointments & Site-Visit Booking (GET /appointments is handled by createBookingRoutes)
 
 app.post('/appointments', async (c) => {
   const body = await c.req.json().catch(() => null)
@@ -4062,11 +4145,50 @@ app.post('/appointments', async (c) => {
     if (!agent && !configured(env)) return c.json({ error: { code: 'AGENT_NOT_FOUND', message: 'Assigned agent not found.' } }, 404)
 
     const scheduledAt = parsed.data.start_time
+    const timezone = parsed.data.timezone ?? 'UTC'
+    if (!isValidIanaTimezone(timezone)) {
+      return c.json({ error: { code: 'INVALID_TIMEZONE', message: `Invalid IANA timezone: ${timezone}`, requestId: getRequestId(c) } }, 422)
+    }
     const durationMinutes = Math.max(15, Math.round((new Date(parsed.data.end_time).getTime() - new Date(parsed.data.start_time).getTime()) / 60000)) || 60
     const meetingType = parsed.data.appointment_type === 'site_visit' ? 'SITE_VISIT' : parsed.data.appointment_type === 'consultation' ? 'OFFICE_MEETING' : 'VIDEO_CALL'
     const location = parsed.data.location || 'Client Office'
+    const reminderCfg = await getWorkspaceReminderConfig(env, actor.accessToken, actor.workspaceId, memoryReminderConfigs)
+    const bookingCfg = await getWorkspaceBookingConfig(env, actor.accessToken, actor.workspaceId, memoryBookingConfigs)
+    const eligibility = await verifyLeadBookingEligibility({
+      env,
+      accessToken: actor.accessToken,
+      workspaceId: actor.workspaceId,
+      leadId: parsed.data.lead_id,
+      isPlatformAdmin: actor.isPlatformAdmin,
+      adminOverride: Boolean((body as { admin_override?: boolean } | null)?.admin_override),
+      overrideReason: (body as { override_reason?: string } | null)?.override_reason,
+      requestId: getRequestId(c),
+      memoryBusinessDna,
+      memoryBusinessDnaVersions,
+      memoryQualificationEvaluations,
+      memoryLeads,
+    })
 
     if (configured(env)) {
+      const existingActive = await supabaseRequest<Array<Record<string, unknown>>>(
+        env,
+        actor.accessToken,
+        `/rest/v1/appointments?select=id,start_time,end_time,status&workspace_id=eq.${encodeURIComponent(actor.workspaceId)}&status=in.(pending,confirmed,reminded,rescheduled)&end_time=gte.${encodeURIComponent(new Date(new Date(scheduledAt).getTime() - 24 * 60 * 60_000).toISOString())}&limit=200`
+      ).catch(() => [])
+      const hasExplicitConfig = Boolean(bookingCfg.id)
+      validateBookingRequestAgainstConfig({
+        config: { ...bookingCfg, timezone },
+        startTimeIso: scheduledAt,
+        endTimeIso: parsed.data.end_time,
+        existingAppointments: existingActive.map((r) => ({
+          id: String(r.id),
+          start_time: String(r.start_time),
+          end_time: r.end_time ? String(r.end_time) : null,
+          status: String(r.status),
+        })),
+        bypassAdvanceLimits: actor.isPlatformAdmin || !hasExplicitConfig,
+      })
+
       const created = await supabaseRequest<Record<string, unknown>>(env, actor.accessToken, '/rest/v1/rpc/create_appointment_safe', {
         method: 'POST',
         body: JSON.stringify({
@@ -4078,32 +4200,74 @@ app.post('/appointments', async (c) => {
           p_appointment_type: parsed.data.appointment_type,
           p_start_time: scheduledAt,
           p_end_time: parsed.data.end_time,
-          p_timezone: parsed.data.timezone ?? 'UTC',
+          p_timezone: timezone,
           p_booking_mode: parsed.data.booking_mode ?? 'manual',
           p_booking_source: parsed.data.booking_source ?? 'manual',
           p_external_calendar_event_id: parsed.data.external_calendar_event_id ?? null,
           p_external_calendar_provider: parsed.data.external_calendar_provider ?? null,
           p_location: location,
-          p_notes: parsed.data.notes ?? null
+          p_notes: parsed.data.notes ?? null,
+          p_description: parsed.data.notes ?? null,
+          p_buffer_minutes: bookingCfg.booking_settings.buffer_minutes,
+          p_max_bookings_per_slot: bookingCfg.booking_settings.max_bookings_per_slot,
+          p_require_confirmation: bookingCfg.booking_settings.require_confirmation,
+          p_metadata: {
+            qualification_status: eligibility.qualificationStatus,
+            dna_version: eligibility.dnaVersion,
+            evaluation_id: eligibility.evaluationId,
+            admin_override: eligibility.overridden,
+            override_reason: eligibility.overrideReason ?? null,
+          },
         })
       })
+      const aptId = String(created.id ?? '')
+      const resolvedAptStatus = String(created.status ?? (parsed.data.booking_mode === 'manual' ? 'pending' : 'confirmed')).toUpperCase()
+      if (aptId) {
+        await scheduleAppointmentReminders(
+          env,
+          {
+            appointmentId: aptId,
+            workspaceId: actor.workspaceId,
+            leadId: parsed.data.lead_id,
+            startTimeUtc: scheduledAt,
+            timezone,
+            status: resolvedAptStatus,
+            config: reminderCfg,
+          },
+          memoryScheduledActions
+        )
+      }
+      await recordWorkspaceNotification(
+        env,
+        actor.workspaceId,
+        resolvedAptStatus === 'CONFIRMED' ? 'appointment_confirmed' : 'appointment_booked',
+        `Appointment ${resolvedAptStatus === 'CONFIRMED' ? 'Confirmed' : 'Booked'}`,
+        `Scheduled ${parsed.data.appointment_type} for ${scheduledAt}.`,
+        { recipientScope: 'workspace', entityType: 'appointment', entityId: aptId || null, idempotencyKey: aptId ? `apt-new:${aptId}` : undefined, requestId: getRequestId(c) }
+      )
       return c.json({ data: created }, 201)
     }
 
-    // Conflict detection: prevent double booking the same agent within 30 minutes
-    const newTime = new Date(scheduledAt).getTime()
-    const conflict = memoryAppointments.find(a =>
-      a.workspace_id === actor.workspaceId &&
-      a.agent_id === agent.id &&
-      ['PENDING', 'CONFIRMED'].includes(a.status) &&
-      Math.abs(new Date(a.scheduled_at).getTime() - newTime) < 30 * 60 * 1000
-    )
-    if (conflict) {
-      return c.json({ error: { code: 'APPOINTMENT_CONFLICT', message: `Time slot conflict: Agent ${agent.name} already has an appointment scheduled at this time.` } }, 409)
-    }
+    const hasExplicitDemoConfig = Boolean(memoryBookingConfigs[actor.workspaceId])
+    validateBookingRequestAgainstConfig({
+      config: { ...bookingCfg, timezone },
+      startTimeIso: scheduledAt,
+      endTimeIso: parsed.data.end_time,
+      existingAppointments: memoryAppointments
+        .filter((a) => a.workspace_id === actor.workspaceId && (hasExplicitDemoConfig || a.agent_id === agent.id))
+        .map((a) => ({
+          id: a.id,
+          start_time: a.scheduled_at,
+          end_time: new Date(new Date(a.scheduled_at).getTime() + (a.duration_minutes ?? 30) * 60_000).toISOString(),
+          status: a.status,
+        })),
+      bypassAdvanceLimits: actor.isPlatformAdmin || !hasExplicitDemoConfig,
+    })
 
     const demoAptStatus: AppointmentItem['status'] =
-      parsed.data.booking_mode === 'manual' ? 'PENDING' : 'CONFIRMED'
+      parsed.data.booking_mode === 'manual'
+        ? (hasExplicitDemoConfig && !bookingCfg.booking_settings.require_confirmation ? 'CONFIRMED' : 'PENDING')
+        : 'CONFIRMED'
 
     const apt: AppointmentItem = {
       id: `apt-${crypto.randomUUID().slice(0, 8)}`,
@@ -4114,6 +4278,7 @@ app.post('/appointments', async (c) => {
       agent_name: agent.name,
       property_title: parsed.data.title || parsed.data.notes || lead!.service || 'Private Consultation',
       scheduled_at: scheduledAt,
+      timezone,
       duration_minutes: durationMinutes,
       status: demoAptStatus,
       meeting_type: meetingType,
@@ -4144,6 +4309,42 @@ app.post('/appointments', async (c) => {
       actor: 'Buildicy Booking Engine'
     })
 
+    await recordAppointmentHistory(
+      env,
+      {
+        workspaceId: actor.workspaceId,
+        appointmentId: apt.id,
+        eventType: 'created',
+        previousStatus: null,
+        newStatus: demoAptStatus.toLowerCase(),
+        actorType: actor.isPlatformAdmin ? 'admin' : 'user',
+        actorId: actor.userId,
+        reason: 'Appointment created',
+      },
+      memoryAppointmentHistory
+    )
+    await scheduleAppointmentReminders(
+      env,
+      {
+        appointmentId: apt.id,
+        workspaceId: actor.workspaceId,
+        leadId: apt.lead_id,
+        leadName: apt.lead_name,
+        startTimeUtc: scheduledAt,
+        timezone,
+        status: demoAptStatus,
+        config: reminderCfg,
+      },
+      memoryScheduledActions
+    )
+    await recordWorkspaceNotification(
+      env,
+      actor.workspaceId,
+      demoAptStatus === 'PENDING' ? 'appointment_booked' : 'appointment_confirmed',
+      `Appointment ${demoAptStatus === 'PENDING' ? 'Booked' : 'Confirmed'}: ${lead!.name}`,
+      `${meetingType} scheduled for ${scheduledAt} at ${location}.`,
+      { recipientScope: 'workspace', entityType: 'appointment', entityId: apt.id, idempotencyKey: `apt-new:${apt.id}`, requestId: getRequestId(c) }
+    )
     return c.json({ data: apt }, 201)
   } catch (error) { return errorResponse(c, error) }
 })
@@ -4160,21 +4361,79 @@ app.post('/appointments/:id/reschedule', async (c) => {
     if (!parsed.success) return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Provide a valid scheduled_at datetime.' } }, 422)
 
     if (configured(env)) {
-      const endIso = new Date(new Date(parsed.data.scheduled_at).getTime() + 60 * 60000).toISOString()
-      const rows = await supabaseRequest<Array<Record<string, unknown>>>(env, actor.accessToken, `/rest/v1/appointments?id=eq.${c.req.param('id')}&workspace_id=eq.${actor.workspaceId}`, {
-        method: 'PATCH',
-        headers: { Prefer: 'return=representation' },
-        body: JSON.stringify({ start_time: parsed.data.scheduled_at, end_time: endIso, status: 'rescheduled' })
+      const bookingCfg = await getWorkspaceBookingConfig(env, actor.accessToken, actor.workspaceId, memoryBookingConfigs)
+      if (!actor.isPlatformAdmin && !bookingCfg.booking_settings.allow_rescheduling) {
+        return c.json({ error: { code: 'RESCHEDULING_DISABLED', message: 'Appointment rescheduling is disabled by workspace booking settings.' } }, 422)
+      }
+      const existingRows = await supabaseRequest<Array<Record<string, unknown>>>(
+        env,
+        actor.accessToken,
+        `/rest/v1/appointments?select=*&id=eq.${encodeURIComponent(c.req.param('id'))}&workspace_id=eq.${actor.workspaceId}&limit=1`
+      )
+      if (!existingRows[0]) return c.json({ error: { code: 'APPOINTMENT_NOT_FOUND', message: 'Appointment not found.' } }, 404)
+      validateAppointmentTransition(String(existingRows[0].status ?? 'pending'), 'rescheduled')
+      const endIso = new Date(new Date(parsed.data.scheduled_at).getTime() + Number(existingRows[0].duration_minutes ?? 30) * 60000).toISOString()
+      const updated = await supabaseRequest<Record<string, unknown>>(env, actor.accessToken, '/rest/v1/rpc/reschedule_appointment_safe', {
+        method: 'POST',
+        body: JSON.stringify({
+          selected_workspace: actor.workspaceId,
+          p_appointment_id: c.req.param('id'),
+          p_new_start_time: parsed.data.scheduled_at,
+          p_new_end_time: endIso,
+          p_timezone: String(existingRows[0].timezone ?? 'UTC'),
+          p_reason: parsed.data.reason ?? 'Appointment rescheduled',
+          p_buffer_minutes: bookingCfg.booking_settings.buffer_minutes,
+          p_max_bookings_per_slot: bookingCfg.booking_settings.max_bookings_per_slot,
+        })
       })
-      if (!rows[0]) return c.json({ error: { code: 'APPOINTMENT_NOT_FOUND', message: 'Appointment not found.' } }, 404)
-      return c.json({ data: rows[0] })
+      const reminderCfg = await getWorkspaceReminderConfig(env, actor.accessToken, actor.workspaceId, memoryReminderConfigs)
+      await scheduleAppointmentReminders(
+        env,
+        {
+          appointmentId: c.req.param('id'),
+          workspaceId: actor.workspaceId,
+          leadId: String(updated.lead_id ?? existingRows[0].lead_id ?? ''),
+          startTimeUtc: parsed.data.scheduled_at,
+          timezone: String(updated.timezone ?? existingRows[0].timezone ?? 'UTC'),
+          status: 'RESCHEDULED',
+          config: reminderCfg,
+          cancelExistingFirst: true,
+          cancelReason: parsed.data.reason ?? 'Appointment rescheduled',
+        },
+        memoryScheduledActions
+      )
+      await recordWorkspaceNotification(
+        env,
+        actor.workspaceId,
+        'appointment_rescheduled',
+        'Appointment Rescheduled',
+        `Appointment moved to ${parsed.data.scheduled_at}.`,
+        { recipientScope: 'workspace', entityType: 'appointment', entityId: c.req.param('id'), idempotencyKey: `apt-resched:${c.req.param('id')}:${parsed.data.scheduled_at}`, requestId: getRequestId(c) }
+      )
+      return c.json({ data: updated })
     }
 
     const apt = memoryAppointments.find(a => a.id === c.req.param('id') && a.workspace_id === actor.workspaceId)
     if (!apt) return c.json({ error: { code: 'APPOINTMENT_NOT_FOUND', message: 'Appointment not found.' } }, 404)
 
+    const prevAptStatus = normalizeAppointmentStatus(apt.status)
+    validateAppointmentTransition(prevAptStatus, 'rescheduled')
     apt.scheduled_at = parsed.data.scheduled_at
     apt.status = 'RESCHEDULED'
+    await recordAppointmentHistory(
+      env,
+      {
+        workspaceId: actor.workspaceId,
+        appointmentId: apt.id,
+        eventType: 'rescheduled',
+        previousStatus: prevAptStatus,
+        newStatus: 'rescheduled',
+        actorType: actor.isPlatformAdmin ? 'admin' : 'user',
+        actorId: actor.userId,
+        reason: parsed.data.reason ?? 'Appointment rescheduled',
+      },
+      memoryAppointmentHistory
+    )
 
     const lead = memoryLeads.find(l => l.id === apt.lead_id && l.workspace_id === actor.workspaceId)
     const now = new Date().toISOString()
@@ -4197,6 +4456,31 @@ app.post('/appointments/:id/reschedule', async (c) => {
       })
     }
 
+    const reminderCfg = await getWorkspaceReminderConfig(env, actor.accessToken, actor.workspaceId, memoryReminderConfigs)
+    await scheduleAppointmentReminders(
+      env,
+      {
+        appointmentId: apt.id,
+        workspaceId: actor.workspaceId,
+        leadId: apt.lead_id,
+        leadName: apt.lead_name,
+        startTimeUtc: parsed.data.scheduled_at,
+        timezone: apt.timezone ?? 'UTC',
+        status: 'RESCHEDULED',
+        config: reminderCfg,
+        cancelExistingFirst: true,
+        cancelReason: parsed.data.reason ?? 'Appointment rescheduled',
+      },
+      memoryScheduledActions
+    )
+    await recordWorkspaceNotification(
+      env,
+      actor.workspaceId,
+      'appointment_rescheduled',
+      `Appointment Rescheduled${lead ? `: ${lead.name}` : ''}`,
+      `Appointment rescheduled to ${parsed.data.scheduled_at}.`,
+      { recipientScope: 'workspace', entityType: 'appointment', entityId: apt.id, idempotencyKey: `apt-resched:${apt.id}:${parsed.data.scheduled_at}`, requestId: getRequestId(c) }
+    )
     return c.json({ data: apt })
   } catch (error) { return errorResponse(c, error) }
 })
@@ -4207,12 +4491,37 @@ app.post('/appointments/:id/no-show', async (c) => {
     const actor = await requireActor(c, 'leads.manage', 'ai_funnel')
     if (configured(env)) {
       const now = new Date().toISOString()
+      const existingRows = await supabaseRequest<Array<Record<string, unknown>>>(
+        env,
+        actor.accessToken,
+        `/rest/v1/appointments?select=*&id=eq.${encodeURIComponent(c.req.param('id'))}&workspace_id=eq.${actor.workspaceId}&limit=1`
+      )
+      if (!existingRows[0]) return c.json({ error: { code: 'APPOINTMENT_NOT_FOUND', message: 'Appointment not found.' } }, 404)
+      const prevStatus = String(existingRows[0].status ?? 'pending')
+      if (prevStatus === 'no_show') {
+        return c.json({ data: { appointment: existingRows[0], recovery_triggered: true, idempotent: true } })
+      }
+      validateAppointmentTransition(prevStatus, 'no_show')
+
       const rows = await supabaseRequest<Array<Record<string, unknown>>>(env, actor.accessToken, `/rest/v1/appointments?id=eq.${c.req.param('id')}&workspace_id=eq.${actor.workspaceId}`, {
         method: 'PATCH',
         headers: { Prefer: 'return=representation' },
-        body: JSON.stringify({ status: 'no_show', attendance_outcome: 'no_show', no_show_at: now })
+        body: JSON.stringify({ status: 'no_show', attendance_outcome: 'no_show', no_show_at: now, updated_at: now, updated_by: actor.userId })
       })
-      if (!rows[0]) return c.json({ error: { code: 'APPOINTMENT_NOT_FOUND', message: 'Appointment not found.' } }, 404)
+      await recordAppointmentHistory(
+        env,
+        {
+          workspaceId: actor.workspaceId,
+          appointmentId: c.req.param('id'),
+          eventType: 'no_show',
+          previousStatus: prevStatus,
+          newStatus: 'no_show',
+          actorType: actor.isPlatformAdmin ? 'admin' : 'user',
+          actorId: actor.userId,
+          reason: 'Appointment marked no-show',
+        },
+        memoryAppointmentHistory
+      )
       const leadId = String(rows[0].lead_id ?? '')
       if (leadId) {
         await supabaseRequest(env, actor.accessToken, `/rest/v1/leads?id=eq.${leadId}&workspace_id=eq.${actor.workspaceId}`, {
@@ -4224,13 +4533,41 @@ app.post('/appointments/:id/no-show', async (c) => {
           body: JSON.stringify({ workspace_id: actor.workspaceId, appointment_id: c.req.param('id'), lead_id: leadId, recovery_status: 'eligible', channel: 'whatsapp' })
         }).catch(() => null)
       }
+      await cancelEntityScheduledActions(env, actor.workspaceId, 'appointment', c.req.param('id'), 'Appointment marked no-show', memoryScheduledActions)
+      await recordWorkspaceNotification(
+        env,
+        actor.workspaceId,
+        'appointment_no_show',
+        'Appointment Marked No-Show',
+        `Appointment ${c.req.param('id')} was marked as no-show.`,
+        { recipientScope: 'workspace', entityType: 'appointment', entityId: c.req.param('id'), idempotencyKey: `apt-noshow:${c.req.param('id')}`, requestId: getRequestId(c) }
+      )
       return c.json({ data: { appointment: rows[0], recovery_triggered: true } })
     }
 
     const apt = memoryAppointments.find(a => a.id === c.req.param('id') && a.workspace_id === actor.workspaceId)
     if (!apt) return c.json({ error: { code: 'APPOINTMENT_NOT_FOUND', message: 'Appointment not found.' } }, 404)
 
+    const prevNoShowStatus = normalizeAppointmentStatus(apt.status)
+    const isDuplicateNoShow = prevNoShowStatus === 'no_show'
+    validateAppointmentTransition(prevNoShowStatus, 'no_show')
     apt.status = 'NO_SHOW'
+    if (!isDuplicateNoShow) {
+      await recordAppointmentHistory(
+        env,
+        {
+          workspaceId: actor.workspaceId,
+          appointmentId: apt.id,
+          eventType: 'no_show',
+          previousStatus: prevNoShowStatus,
+          newStatus: 'no_show',
+          actorType: actor.isPlatformAdmin ? 'admin' : 'user',
+          actorId: actor.userId,
+          reason: 'Appointment marked no-show',
+        },
+        memoryAppointmentHistory
+      )
+    }
     const lead = memoryLeads.find(l => l.id === apt.lead_id && l.workspace_id === actor.workspaceId)
     const now = new Date().toISOString()
 
@@ -4253,6 +4590,15 @@ app.post('/appointments/:id/no-show', async (c) => {
       })
     }
 
+    await cancelEntityScheduledActions(env, actor.workspaceId, 'appointment', apt.id, 'Appointment marked no-show', memoryScheduledActions)
+    await recordWorkspaceNotification(
+      env,
+      actor.workspaceId,
+      'appointment_no_show',
+      `Appointment Marked No-Show${lead ? `: ${lead.name}` : ''}`,
+      `Appointment ${apt.id} was marked as no-show.`,
+      { recipientScope: 'workspace', entityType: 'appointment', entityId: apt.id, idempotencyKey: `apt-noshow:${apt.id}`, requestId: getRequestId(c) }
+    )
     return c.json({ data: { appointment: apt, lead, recovery_triggered: true } })
   } catch (error) { return errorResponse(c, error) }
 })
@@ -4263,12 +4609,37 @@ app.post('/appointments/:id/visited', async (c) => {
     const actor = await requireActor(c, 'leads.manage', 'ai_funnel')
     if (configured(env)) {
       const now = new Date().toISOString()
+      const existingRows = await supabaseRequest<Array<Record<string, unknown>>>(
+        env,
+        actor.accessToken,
+        `/rest/v1/appointments?select=*&id=eq.${encodeURIComponent(c.req.param('id'))}&workspace_id=eq.${actor.workspaceId}&limit=1`
+      )
+      if (!existingRows[0]) return c.json({ error: { code: 'APPOINTMENT_NOT_FOUND', message: 'Appointment not found.' } }, 404)
+      const prevStatus = String(existingRows[0].status ?? 'pending')
+      if (prevStatus === 'completed' || prevStatus === 'visited') {
+        return c.json({ data: { appointment: existingRows[0], idempotent: true } })
+      }
+      validateAppointmentTransition(prevStatus, 'completed')
+
       const rows = await supabaseRequest<Array<Record<string, unknown>>>(env, actor.accessToken, `/rest/v1/appointments?id=eq.${c.req.param('id')}&workspace_id=eq.${actor.workspaceId}`, {
         method: 'PATCH',
         headers: { Prefer: 'return=representation' },
-        body: JSON.stringify({ status: 'completed', attendance_outcome: 'attended' })
+        body: JSON.stringify({ status: 'completed', attendance_outcome: 'attended', attended_at: now, updated_at: now, updated_by: actor.userId })
       })
-      if (!rows[0]) return c.json({ error: { code: 'APPOINTMENT_NOT_FOUND', message: 'Appointment not found.' } }, 404)
+      await recordAppointmentHistory(
+        env,
+        {
+          workspaceId: actor.workspaceId,
+          appointmentId: c.req.param('id'),
+          eventType: 'attended',
+          previousStatus: prevStatus,
+          newStatus: 'completed',
+          actorType: actor.isPlatformAdmin ? 'admin' : 'user',
+          actorId: actor.userId,
+          reason: 'Appointment marked attended',
+        },
+        memoryAppointmentHistory
+      )
       const leadId = String(rows[0].lead_id ?? '')
       if (leadId) {
         await supabaseRequest(env, actor.accessToken, `/rest/v1/leads?id=eq.${leadId}&workspace_id=eq.${actor.workspaceId}`, {
@@ -4276,13 +4647,41 @@ app.post('/appointments/:id/visited', async (c) => {
           body: JSON.stringify({ stage: 'VISITED', status: 'qualified', last_activity_at: now })
         }).catch(() => null)
       }
+      await cancelEntityScheduledActions(env, actor.workspaceId, 'appointment', c.req.param('id'), 'Appointment attended', memoryScheduledActions)
+      await recordWorkspaceNotification(
+        env,
+        actor.workspaceId,
+        'appointment_attended',
+        'Appointment Attended',
+        `Appointment ${c.req.param('id')} was marked as attended.`,
+        { recipientScope: 'workspace', entityType: 'appointment', entityId: c.req.param('id'), idempotencyKey: `apt-att:${c.req.param('id')}`, requestId: getRequestId(c) }
+      )
       return c.json({ data: { appointment: rows[0] } })
     }
 
     const apt = memoryAppointments.find(a => a.id === c.req.param('id') && a.workspace_id === actor.workspaceId)
     if (!apt) return c.json({ error: { code: 'APPOINTMENT_NOT_FOUND', message: 'Appointment not found.' } }, 404)
 
+    const prevVisitedStatus = normalizeAppointmentStatus(apt.status)
+    if (prevVisitedStatus === 'completed' || prevVisitedStatus === 'visited') {
+      return c.json({ data: { appointment: apt, idempotent: true } })
+    }
+    validateAppointmentTransition(prevVisitedStatus, 'completed')
     apt.status = 'COMPLETED'
+    await recordAppointmentHistory(
+      env,
+      {
+        workspaceId: actor.workspaceId,
+        appointmentId: apt.id,
+        eventType: 'attended',
+        previousStatus: prevVisitedStatus,
+        newStatus: 'completed',
+        actorType: actor.isPlatformAdmin ? 'admin' : 'user',
+        actorId: actor.userId,
+        reason: 'Appointment marked attended',
+      },
+      memoryAppointmentHistory
+    )
     const lead = memoryLeads.find(l => l.id === apt.lead_id && l.workspace_id === actor.workspaceId)
     const now = new Date().toISOString()
 
@@ -4302,6 +4701,15 @@ app.post('/appointments/:id/visited', async (c) => {
       })
     }
 
+    await cancelEntityScheduledActions(env, actor.workspaceId, 'appointment', apt.id, 'Appointment attended', memoryScheduledActions)
+    await recordWorkspaceNotification(
+      env,
+      actor.workspaceId,
+      'appointment_attended',
+      `Appointment Attended: ${apt.lead_name}`,
+      `Appointment ${apt.id} was marked as attended.`,
+      { recipientScope: 'workspace', entityType: 'appointment', entityId: apt.id, idempotencyKey: `apt-att:${apt.id}`, requestId: getRequestId(c) }
+    )
     return c.json({ data: { appointment: apt, lead } })
   } catch (error) { return errorResponse(c, error) }
 })
@@ -4947,7 +5355,27 @@ const memoryBusinessDnaVersions: Record<string, BusinessDnaVersionSnapshot[]> = 
   ],
 }
 
-const memoryQualificationEvaluations: MemoryQualificationRecord[] = []
+const memoryQualificationEvaluations: MemoryQualificationRecord[] = [
+  ...['lead-re-1', 'lead-re-2', 'lead-re-3', 'lead-re-5'].map((id) => ({
+    id: `eval-seed-${id}`,
+    workspace_id: demoWorkspace,
+    lead_id: id,
+    classification: 'qualified' as const,
+    db_classification: 'qualified' as const,
+    qualification_status: 'qualified' as const,
+    score: 88,
+    confidence: 0.92,
+    dna_version: 1,
+    score_breakdown: { budget_fit: 20, service_fit: 18, location_fit: 15, timeline_fit: 15, intent_signals: 12, completeness: 8 },
+    missing_information: [],
+    reasons: ['Pre-seeded qualified demo prospect'],
+    reasoning_summary: 'Meets Prestige Luxury Realty Business DNA qualification criteria.',
+    provider: 'rules-engine',
+    model: 'dna-v1',
+    evaluated_at: new Date().toISOString(),
+    created_at: new Date().toISOString(),
+  })),
+]
 
 async function retrieveApprovedBusinessDna(
   env: RuntimeEnv,
@@ -4967,36 +5395,44 @@ const memoryGrowthEngineConfig: Record<string, GrowthEngineConfig> = {
   [demoWorkspace]: { ...DEFAULT_GROWTH_ENGINE_CONFIG, model: 'gpt-4o', qualification_threshold: 65, auto_book_threshold: 80 },
 }
 
-const memoryNotifications = [
-  { id: 'notif-1', workspace_id: demoWorkspace, type: 'qualified_lead', title: 'New VIP Qualified Lead: Marcus Vance ($3.5M)', body: 'Scored 95/100 via Miami Luxury Waterfront Villa Funnel. Booked Thursday 11:00 AM.', read: false, created_at: new Date(Date.now() - 1800000).toISOString() },
-  { id: 'notif-2', workspace_id: demoWorkspace, type: 'no_show', title: 'No-Show Recovery Triggered: David Sterling', body: 'AI No-Show Recovery dispatched personalized WhatsApp reschedule slots.', read: false, created_at: new Date(Date.now() - 3600000 * 3).toISOString() },
-  { id: 'notif-3', workspace_id: demoWorkspace, type: 'booking', title: 'Appointment Confirmed: Sophia Martinez ($4.2M)', body: 'Brickell Multi-Family Complex consultation confirmed with Elena Vance.', read: true, created_at: new Date(Date.now() - 3600000 * 8).toISOString() },
-  { id: 'notif-4', workspace_id: demoWorkspace, type: 'change_request', title: 'Request In Progress: Off-Market Headline Update', body: 'Buildicy Agency team is updating your luxury villa funnel hero copy.', read: true, created_at: new Date(Date.now() - 86400000).toISOString() },
+const memoryNotifications: WorkspaceNotificationRecord[] = [
+  { id: 'notif-1', workspace_id: demoWorkspace, type: 'qualification_completed', category: 'qualification_completed', recipient_scope: 'workspace', title: 'New VIP Qualified Lead: Marcus Vance ($3.5M)', body: 'Scored 95/100 via Miami Luxury Waterfront Villa Funnel.', entity_type: 'lead', entity_id: 'lead-re-1', read: false, read_at: null, created_at: new Date(Date.now() - 1800000).toISOString() },
+  { id: 'notif-2', workspace_id: demoWorkspace, type: 'appointment_no_show', category: 'appointment_no_show', recipient_scope: 'workspace', title: 'Appointment Marked No-Show: David Sterling', body: 'Scheduled consultation was marked as no-show.', entity_type: 'appointment', entity_id: 'apt-3', read: false, read_at: null, created_at: new Date(Date.now() - 3600000 * 3).toISOString() },
+  { id: 'notif-3', workspace_id: demoWorkspace, type: 'appointment_confirmed', category: 'appointment_confirmed', recipient_scope: 'workspace', title: 'Appointment Confirmed: Sophia Martinez ($4.2M)', body: 'Brickell Multi-Family Complex consultation confirmed.', entity_type: 'appointment', entity_id: 'apt-2', read: true, read_at: new Date(Date.now() - 3600000 * 7).toISOString(), created_at: new Date(Date.now() - 3600000 * 8).toISOString() },
+  { id: 'notif-4', workspace_id: demoWorkspace, type: 'change_request_updated', category: 'change_request_updated', recipient_scope: 'workspace', title: 'Request In Progress: Off-Market Headline Update', body: 'Buildicy Agency team is updating your luxury villa funnel hero copy.', entity_type: 'change_request', entity_id: 'cr-demo-1', read: false, read_at: null, created_at: new Date(Date.now() - 86400000).toISOString() },
 ]
 
-async function recordWorkspaceNotification(env: RuntimeEnv, workspaceId: string, type: string, title: string, body: string) {
-  if (!configured(env)) {
-    memoryNotifications.unshift({
-      id: `notif-${crypto.randomUUID().slice(0, 8)}`,
-      workspace_id: workspaceId,
-      type,
-      title,
-      body,
-      read: false,
-      created_at: new Date().toISOString(),
-    })
-    return
+async function recordWorkspaceNotification(
+  env: RuntimeEnv,
+  workspaceId: string,
+  type: string,
+  title: string,
+  body: string,
+  options?: {
+    recipientScope?: 'workspace' | 'admin' | 'all'
+    entityType?: string | null
+    entityId?: string | null
+    metadata?: Record<string, unknown>
+    idempotencyKey?: string | null
+    requestId?: string
   }
-  await supabaseServiceRequest(env, '/rest/v1/workspace_notifications', {
-    method: 'POST',
-    body: JSON.stringify({
-      workspace_id: workspaceId,
-      notification_type: type,
+) {
+  await persistWorkspaceNotification(
+    env,
+    {
+      workspaceId,
+      category: type,
       title,
       body,
-      read: false,
-    }),
-  }).catch(() => null)
+      recipientScope: options?.recipientScope ?? 'workspace',
+      entityType: options?.entityType ?? null,
+      entityId: options?.entityId ?? null,
+      metadata: options?.metadata,
+      idempotencyKey: options?.idempotencyKey ?? null,
+      requestId: options?.requestId,
+    },
+    memoryNotifications
+  )
 }
 
 const memoryTeamMembers = [
@@ -5633,71 +6069,45 @@ app.get('/growth/insights', async (c) => {
   } catch (error) { return errorResponse(c, error) }
 })
 
-app.get('/admin/notifications', async (c) => {
-  const env = localEnv(c.env)
-  try {
-    const actor = await requireAdmin(c)
-    const wsFilter = c.req.query('workspace_id')
-    if (configured(env)) {
-      const qs = wsFilter
-        ? `/rest/v1/workspace_notifications?select=*&workspace_id=eq.${encodeURIComponent(wsFilter)}&order=created_at.desc&limit=50`
-        : '/rest/v1/workspace_notifications?select=*&order=created_at.desc&limit=50'
-      const rows = await supabaseRequest<Array<Record<string, unknown>>>(env, actor.accessToken, qs)
-      return c.json({ data: rows.map(r => ({ ...r, type: r.type ?? r.notification_type ?? 'system' })) })
-    }
-    const items = wsFilter ? memoryNotifications.filter(n => n.workspace_id === wsFilter) : memoryNotifications
-    return c.json({ data: items })
-  } catch (error) { return errorResponse(c, error) }
-})
+const memoryScheduledActions: ScheduledActionRecord[] = []
+const memoryReminderConfigs: Record<string, ReminderConfig> = {}
+const memoryBookingConfigs: Record<string, WorkspaceBookingConfig> = {}
+const memoryAppointmentHistory: AppointmentHistoryRecord[] = []
 
-app.post('/admin/notifications/:id/read', async (c) => {
-  const env = localEnv(c.env)
-  const id = c.req.param('id')
-  try {
-    const actor = await requireAdmin(c)
-    if (configured(env)) {
-      await supabaseRequest(env, actor.accessToken, `/rest/v1/workspace_notifications?id=eq.${encodeURIComponent(id)}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ read: true }),
-      })
-      return c.json({ data: { success: true } })
-    }
-    const n = memoryNotifications.find(item => item.id === id)
-    if (!n) return c.json({ error: { code: 'NOT_FOUND', message: 'Notification not found.' } }, 404)
-    n.read = true
-    return c.json({ data: { success: true } })
-  } catch (error) { return errorResponse(c, error) }
-})
+app.route('/', createBookingRoutes({
+  localEnv,
+  requireActor,
+  requireAdmin,
+  errorResponse,
+  memoryBookingConfigs,
+  memoryReminderConfigs,
+  memoryAppointments,
+  memoryAppointmentHistory,
+  memoryScheduledActions,
+  recordNotification: recordWorkspaceNotification,
+}))
 
-app.get('/notifications', async (c) => {
-  const env = localEnv(c.env)
-  try {
-    const actor = await requireActor(c)
-    if (configured(env)) {
-      const rows = await supabaseRequest<Array<Record<string, unknown>>>(env, actor.accessToken, `/rest/v1/workspace_notifications?select=*&workspace_id=eq.${actor.workspaceId}&order=created_at.desc&limit=50`)
-      return c.json({ data: rows.map(r => ({ ...r, type: r.type ?? r.notification_type ?? 'system' })) })
-    }
-    return c.json({ data: memoryNotifications.filter(n => n.workspace_id === actor.workspaceId) })
-  } catch (error) { return errorResponse(c, error) }
-})
+app.route('/', createSchedulerRoutes({
+  localEnv,
+  requireActor,
+  requireAdmin,
+  errorResponse,
+  memoryScheduledActions,
+  memoryReminderConfigs,
+  memoryBookingConfigs,
+  memoryAppointmentHistory,
+  memoryAppointments,
+  memoryLeads,
+  recordNotification: recordWorkspaceNotification,
+}))
 
-app.post('/notifications/:id/read', async (c) => {
-  const env = localEnv(c.env)
-  try {
-    const actor = await requireActor(c)
-    if (configured(env)) {
-      await supabaseRequest(env, actor.accessToken, `/rest/v1/workspace_notifications?id=eq.${c.req.param('id')}&workspace_id=eq.${actor.workspaceId}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ read: true })
-      })
-      return c.json({ data: { success: true } })
-    }
-    const n = memoryNotifications.find(item => item.id === c.req.param('id') && item.workspace_id === actor.workspaceId)
-    if (!n) return c.json({ error: { code: 'NOT_FOUND', message: 'Notification not found.' } }, 404)
-    n.read = true
-    return c.json({ data: { success: true } })
-  } catch (error) { return errorResponse(c, error) }
-})
+app.route('/', createNotificationRoutes({
+  localEnv,
+  requireActor,
+  requireAdmin,
+  errorResponse,
+  memoryNotifications,
+}))
 
 app.get('/team', async (c) => {
   const env = localEnv(c.env)
@@ -5908,7 +6318,23 @@ function mapLead(row: Record<string, unknown>): Lead {
     recovery_score: Number(prefs?.recovery_score ?? row.priority_score ?? 0),
     recovery_priority: (row.priority_tier as RecoveryPriorityTier) || 'Hot Recovery',
     leakage_status: (row.leakage_status as LeakageStatus) || 'Recovered',
-    crm_sync_status: (row.crm_sync_status as 'synced' | 'pending' | 'failed') || 'synced'
+    crm_sync_status: (row.crm_sync_status as 'synced' | 'pending' | 'failed') || 'synced',
+    phone: typeof row.phone_normalized === 'string' ? row.phone_normalized : typeof row.phone === 'string' ? row.phone : undefined,
+    whatsapp_number: typeof row.whatsapp_number === 'string' ? row.whatsapp_number : undefined,
+    assigned_agent_id: typeof row.assigned_agent_id === 'string' ? row.assigned_agent_id : undefined,
+    external_source_id: typeof row.external_source_id === 'string' ? row.external_source_id : null,
+    preferred_channel: typeof row.preferred_channel === 'string' ? row.preferred_channel : 'web',
+    currency: typeof row.currency === 'string' ? row.currency : 'INR',
+    requirements: typeof row.requirements === 'string' ? row.requirements : null,
+    qualification_status: typeof row.qualification_status === 'string' ? row.qualification_status : 'pending',
+    booking_status: typeof row.booking_status === 'string' ? row.booking_status : 'none',
+    closure_reason: typeof row.closure_reason === 'string' ? row.closure_reason : null,
+    archived_at: typeof row.archived_at === 'string' ? row.archived_at : null,
+    is_duplicate: Boolean(row.is_duplicate),
+    duplicate_of_id: typeof row.duplicate_of_id === 'string' ? row.duplicate_of_id : null,
+    opt_out: Boolean(row.opt_out),
+    last_activity_at: typeof row.last_activity_at === 'string' ? row.last_activity_at : undefined,
+    updated_at: typeof row.updated_at === 'string' ? row.updated_at : undefined,
   }
 }
 const dynamicDemoOwners: Record<string, { email: string; password: string; userId: string; workspaceId: string; token: string }> = {}

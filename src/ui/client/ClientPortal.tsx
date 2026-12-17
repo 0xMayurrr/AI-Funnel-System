@@ -53,7 +53,6 @@ type ClientLead = {
   leakage_status: string
   source: string
   assigned_agent_id?: string
-  assigned_user_id?: string | null
   assigned_agent_name: string
   qualification_status?: string
   preferred_channel?: string
@@ -78,6 +77,9 @@ export function ClientPortal({
   const [leadStageFilter, setLeadStageFilter] = useState('')
   const [leadPage, setLeadPage] = useState(0)
   const [updatingLeadMeta, setUpdatingLeadMeta] = useState(false)
+  const [notifCategoryFilter, setNotifCategoryFilter] = useState('')
+  const [notifReadFilter, setNotifReadFilter] = useState<'' | 'false' | 'true'>('')
+  const [notifPage, setNotifPage] = useState(0)
   const [selectedLeadId, setSelectedLeadId] = useState<string>('')
   const [aptFilter, setAptFilter] = useState<'all' | 'upcoming' | 'completed' | 'missed' | 'rescheduled' | 'cancelled'>('all')
   const [notice, setNotice] = useState('')
@@ -104,15 +106,71 @@ export function ClientPortal({
     },
   })
 
-  const agentsQuery = useQuery({
-    queryKey: ['client-agents'],
-    queryFn: () => api<Array<{ id: string; name: string; role: string }>>('/agents'),
-  })
-
   const appointmentsQuery = useQuery({
     queryKey: ['client-appointments'],
     queryFn: () =>
       api<Array<{ id: string; lead_id: string; lead_name: string; agent_name: string; property_title: string; scheduled_at: string; status: string; meeting_type: string }>>('/appointments'),
+  })
+
+  const [aptSearch, setAptSearch] = useState('')
+  const [selectedAptId, setSelectedAptId] = useState<string | null>(null)
+  const [cfgTimezone, setCfgTimezone] = useState('UTC')
+  const [cfgDuration, setCfgDuration] = useState(30)
+  const [cfgBuffer, setCfgBuffer] = useState(10)
+  const [cfgRequireConfirm, setCfgRequireConfirm] = useState(true)
+  const [cfgAllowCancel, setCfgAllowCancel] = useState(true)
+  const [cfgAllowReschedule, setCfgAllowReschedule] = useState(true)
+  const [cfgSaving, setCfgSaving] = useState(false)
+
+  const bookingConfigQuery = useQuery({
+    queryKey: ['client-booking-config'],
+    queryFn: async () => {
+      const cfg = await api<{
+        timezone: string
+        booking_url: string
+        booking_settings: {
+          appointment_duration_minutes: number
+          buffer_minutes: number
+          require_confirmation: boolean
+          allow_cancellation: boolean
+          allow_rescheduling: boolean
+        }
+      }>('/booking/config')
+      if (cfg) {
+        setCfgTimezone(cfg.timezone || 'UTC')
+        setCfgDuration(cfg.booking_settings?.appointment_duration_minutes ?? 30)
+        setCfgBuffer(cfg.booking_settings?.buffer_minutes ?? 10)
+        setCfgRequireConfirm(cfg.booking_settings?.require_confirmation ?? true)
+        setCfgAllowCancel(cfg.booking_settings?.allow_cancellation ?? true)
+        setCfgAllowReschedule(cfg.booking_settings?.allow_rescheduling ?? true)
+      }
+      return cfg
+    },
+  })
+
+  const availabilityQuery = useQuery({
+    queryKey: ['client-booking-availability'],
+    queryFn: () =>
+      api<Array<{ start_time_utc: string; end_time_utc: string; local_date: string; local_start: string; local_end: string; timezone: string; remaining_capacity: number }>>('/booking/availability?days=5'),
+  })
+
+  const selectedAptHistoryQuery = useQuery({
+    queryKey: ['client-appointment-history', selectedAptId],
+    enabled: Boolean(selectedAptId),
+    queryFn: () =>
+      api<Array<{ id: string; event_type: string; previous_status?: string | null; new_status?: string | null; reason?: string | null; created_at: string }>>(`/appointments/${selectedAptId}/history`),
+  })
+
+  const appointmentRemindersQuery = useQuery({
+    queryKey: ['client-appointment-reminders'],
+    queryFn: () =>
+      api<Array<{
+        id: string
+        entity_id?: string | null
+        run_at: string
+        state: string
+        payload: Record<string, unknown>
+      }>>('/appointments/reminders?limit=25'),
   })
 
   const overviewQuery = useQuery({
@@ -139,8 +197,32 @@ export function ClientPortal({
   })
 
   const notifications = useQuery({
-    queryKey: ['client-notifications'],
-    queryFn: () => api<Array<{ id: string; type: string; title: string; body: string; read: boolean; created_at: string }>>('/notifications'),
+    queryKey: ['client-notifications', notifPage, notifCategoryFilter, notifReadFilter],
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
+    queryFn: () => {
+      const params = new URLSearchParams({ limit: '25', offset: String(notifPage * 25) })
+      if (notifCategoryFilter) params.set('category', notifCategoryFilter)
+      if (notifReadFilter) params.set('read', notifReadFilter)
+      return api<Array<{
+        id: string
+        type: string
+        category?: string
+        title: string
+        body: string
+        entity_type?: string | null
+        entity_id?: string | null
+        read: boolean
+        created_at: string
+      }>>(`/notifications?${params.toString()}`)
+    },
+  })
+
+  const unreadNotificationsQuery = useQuery({
+    queryKey: ['client-notifications-unread-count'],
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
+    queryFn: () => api<{ unread_count: number }>('/notifications/unread-count'),
   })
 
   const changeRequests = useQuery({
@@ -216,7 +298,7 @@ export function ClientPortal({
   const canWhatsApp = features.whatsapp_ai_conversations ?? true
   const canReactivate = features.ai_lead_reactivation ?? true
   const canInsights = features.ai_conversation_insights ?? true
-  const unreadNotifs = (notifications.data ?? []).filter(n => !n.read).length
+  const unreadNotifs = unreadNotificationsQuery.data?.unread_count ?? (notifications.data ?? []).filter(n => !n.read).length
 
   const liveLeads = leadsQuery.data ?? []
   const selectedLead = liveLeads.find(l => l.id === selectedLeadId) ?? liveLeads[0]
@@ -252,20 +334,6 @@ export function ClientPortal({
         actor?: string
         created_at: string
       }>>(`/leads/${selectedLead!.id}/activities?limit=25`),
-  })
-
-  const leadAssignmentsQuery = useQuery({
-    queryKey: ['lead-assignments', selectedLead?.id],
-    enabled: Boolean(selectedLead?.id) && activeTab === 'leads',
-    queryFn: () =>
-      api<Array<{
-        id: string
-        assigned_user_id: string | null
-        assigned_agent_id: string | null
-        assignment_source: string
-        reason: string | null
-        created_at: string
-      }>>(`/leads/${selectedLead!.id}/assignments`),
   })
   const filteredLeads = liveLeads.filter(
     l =>
@@ -647,7 +715,6 @@ export function ClientPortal({
                 <div><small>Budget</small><strong>{selectedLead.budget}</strong></div>
                 <div><small>Timeline</small><strong>{selectedLead.timeline}</strong></div>
                 <div><small>Financing</small><strong>{selectedLead.financing_status}</strong></div>
-                <div><small>Assigned Closer</small><strong>{selectedLead.assigned_agent_name}</strong></div>
               </div>
               <p style={{ fontSize: '13px', color: '#334155', lineHeight: 1.55 }}>
                 <strong>Qualification Summary:</strong> {selectedLead.service}
@@ -837,9 +904,9 @@ export function ClientPortal({
                 })()}
               </div>
 
-              {/* Lifecycle & Ownership Controls */}
+              {/* Lifecycle Controls */}
               <div style={{ marginTop: '16px', paddingTop: '14px', borderTop: '1px solid #e2e8f0' }}>
-                <strong style={{ fontSize: '13px', display: 'block', marginBottom: '10px' }}>Lifecycle &amp; Assignment</strong>
+                <strong style={{ fontSize: '13px', display: 'block', marginBottom: '10px' }}>Lifecycle</strong>
                 <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
                   <label style={{ fontSize: '12px', color: '#475569' }}>
                     Stage{' '}
@@ -884,39 +951,6 @@ export function ClientPortal({
                     </select>
                   </label>
 
-                  <label style={{ fontSize: '12px', color: '#475569' }}>
-                    Assign Closer{' '}
-                    <select
-                      aria-label="Assign lead to closer"
-                      disabled={updatingLeadMeta}
-                      value={selectedLead.assigned_agent_id ?? ''}
-                      onChange={async e => {
-                        const agentId = e.target.value || null
-                        setUpdatingLeadMeta(true)
-                        try {
-                          await api(`/leads/${selectedLead.id}/assign`, {
-                            method: 'POST',
-                            body: JSON.stringify({ agent_id: agentId, assignment_source: agentId ? 'manual' : 'unassigned' }),
-                          })
-                          qc.invalidateQueries({ queryKey: ['client-leads'] })
-                          qc.invalidateQueries({ queryKey: ['lead-assignments', selectedLead.id] })
-                          qc.invalidateQueries({ queryKey: ['lead-activities', selectedLead.id] })
-                          setNotice(agentId ? 'Lead assignment updated.' : 'Lead unassigned.')
-                        } catch (err) {
-                          setNotice(err instanceof Error ? err.message : 'Unable to assign lead.')
-                        } finally {
-                          setUpdatingLeadMeta(false)
-                        }
-                      }}
-                      style={{ fontSize: '12px', padding: '5px 8px', borderRadius: '6px', border: '1px solid #cbd5e1', marginLeft: '4px' }}
-                    >
-                      <option value="">Unassigned</option>
-                      {(agentsQuery.data ?? []).map(ag => (
-                        <option key={ag.id} value={ag.id}>{ag.name} ({ag.role})</option>
-                      ))}
-                    </select>
-                  </label>
-
                   {selectedLead.stage !== 'ARCHIVED' && (
                     <button
                       type="button"
@@ -945,9 +979,9 @@ export function ClientPortal({
                 </div>
               </div>
 
-              {/* Activity & Assignment History */}
+              {/* Activity History */}
               <div style={{ marginTop: '16px', paddingTop: '14px', borderTop: '1px solid #e2e8f0' }}>
-                <strong style={{ fontSize: '13px', display: 'block', marginBottom: '8px' }}>Activity &amp; Assignment History</strong>
+                <strong style={{ fontSize: '13px', display: 'block', marginBottom: '8px' }}>Activity History</strong>
                 {leadActivitiesQuery.isLoading ? (
                   <p style={{ fontSize: '12px', color: '#64748b' }}>Loading activity history…</p>
                 ) : leadActivitiesQuery.isError ? (
@@ -969,12 +1003,6 @@ export function ClientPortal({
                         <small style={{ color: '#64748b', whiteSpace: 'nowrap' }}>{new Date(act.created_at).toLocaleString()}</small>
                       </div>
                     ))}
-                  </div>
-                )}
-                {(leadAssignmentsQuery.data?.length ?? 0) > 0 && (
-                  <div style={{ marginTop: '8px', fontSize: '11px', color: '#475569' }}>
-                    <strong>Assignment History ({leadAssignmentsQuery.data!.length}):</strong>{' '}
-                    Latest via <em>{leadAssignmentsQuery.data![0].assignment_source}</em> on {new Date(leadAssignmentsQuery.data![0].created_at).toLocaleString()}
                   </div>
                 )}
               </div>
@@ -1034,6 +1062,13 @@ export function ClientPortal({
             <div className="panel-head-row" style={{ marginBottom: '14px', flexWrap: 'wrap', gap: '10px' }}>
               <h2 style={{ margin: 0, fontSize: '16px' }}>Appointments & Booking Requests</h2>
               <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
+                <input
+                  type="search"
+                  placeholder="Search bookings…"
+                  value={aptSearch}
+                  onChange={e => setAptSearch(e.target.value)}
+                  style={{ fontSize: '12px', padding: '5px 10px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+                />
                 <div className="seg-tabs" style={{ marginBottom: 0 }}>
                   {(['all', 'upcoming', 'completed', 'missed', 'rescheduled', 'cancelled'] as const).map(f => (
                     <button key={f} type="button" className={`seg-tab ${aptFilter === f ? 'active' : ''}`} onClick={() => setAptFilter(f)}>
@@ -1059,7 +1094,9 @@ export function ClientPortal({
                 <tr><th>Prospect</th><th>Property / Service</th><th>Advisor</th><th>Scheduled Time</th><th>Status</th><th>Action</th></tr>
               </thead>
               <tbody>
-                {filteredAppointments.map(a => (
+                {filteredAppointments
+                  .filter(a => !aptSearch.trim() || [a.leadName, a.property, a.rawStatus].some(v => String(v).toLowerCase().includes(aptSearch.trim().toLowerCase())))
+                  .map(a => (
                   <tr key={a.id}>
                     <td><strong>{a.leadName}</strong></td>
                     <td>{a.property}</td>
@@ -1090,6 +1127,7 @@ export function ClientPortal({
                             onClick={async () => {
                               await api(`/appointments/${a.id}/visited`, { method: 'POST' })
                               qc.invalidateQueries({ queryKey: ['client-appointments'] })
+                              qc.invalidateQueries({ queryKey: ['client-appointment-reminders'] })
                               setNotice(`Marked ${a.leadName} as attended.`)
                             }}
                           >
@@ -1107,8 +1145,33 @@ export function ClientPortal({
                             className="secondary-button"
                             style={{ fontSize: '11px', padding: '4px 8px' }}
                             onClick={async () => {
+                              await api(`/appointments/${a.id}/no-show`, { method: 'POST' })
+                              qc.invalidateQueries({ queryKey: ['client-appointments'] })
+                              qc.invalidateQueries({ queryKey: ['client-appointment-reminders'] })
+                              setNotice(`Marked ${a.leadName} as no-show.`)
+                            }}
+                          >
+                            No-Show
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="secondary-button"
+                          style={{ fontSize: '11px', padding: '4px 8px' }}
+                          onClick={() => setSelectedAptId(selectedAptId === a.id ? null : a.id)}
+                        >
+                          History
+                        </button>
+                        {a.status === 'upcoming' && (
+                          <button
+                            type="button"
+                            className="secondary-button"
+                            style={{ fontSize: '11px', padding: '4px 8px' }}
+                            onClick={async () => {
                               await api(`/appointments/${a.id}/cancel`, { method: 'POST', body: JSON.stringify({ reason: 'Cancelled by client' }) })
                               qc.invalidateQueries({ queryKey: ['client-appointments'] })
+                              qc.invalidateQueries({ queryKey: ['client-appointment-reminders'] })
+                              qc.invalidateQueries({ queryKey: ['client-booking-availability'] })
                               setNotice(`Cancelled appointment for ${a.leadName}.`)
                             }}
                           >
@@ -1121,6 +1184,142 @@ export function ClientPortal({
                 ))}
               </tbody>
             </table>
+
+            <div style={{ marginTop: '18px', paddingTop: '14px', borderTop: '1px solid #e2e8f0' }}>
+              <strong style={{ fontSize: '13px', display: 'block', marginBottom: '8px' }}>Scheduled Appointment Reminders</strong>
+              {appointmentRemindersQuery.isLoading ? (
+                <p style={{ fontSize: '12px', color: '#64748b' }}>Loading scheduled reminders…</p>
+              ) : !(appointmentRemindersQuery.data?.length) ? (
+                <p style={{ fontSize: '12px', color: '#64748b' }}>No upcoming reminders scheduled.</p>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12px' }}>
+                  {appointmentRemindersQuery.data.slice(0, 10).map(rem => (
+                    <div key={rem.id} style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 10px', background: '#f8fafc', borderRadius: '6px', gap: '8px' }}>
+                      <span>
+                        <strong>{String(rem.payload?.reminder_kind ?? 'reminder').replace(/_/g, ' ')}</strong>
+                        {rem.payload?.lead_name ? ` · ${String(rem.payload.lead_name)}` : ''}
+                        {rem.payload?.appointment_timezone ? ` (${String(rem.payload.appointment_timezone)})` : ''}
+                      </span>
+                      <span style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                        <small style={{ color: '#64748b' }}>{new Date(rem.run_at).toLocaleString()}</small>
+                        <span className={`status-pill ${rem.state === 'cancelled' || rem.state === 'failed' ? 'pill-rose' : rem.state === 'succeeded' ? 'pill-green' : 'pill-purple'}`}>
+                          {rem.state}
+                        </span>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {selectedAptId && (
+              <div style={{ marginTop: '18px', paddingTop: '14px', borderTop: '1px solid #e2e8f0' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                  <strong style={{ fontSize: '13px' }}>Appointment History ({selectedAptId})</strong>
+                  <button type="button" className="secondary-button" style={{ fontSize: '11px', padding: '3px 8px' }} onClick={() => setSelectedAptId(null)}>Close</button>
+                </div>
+                {selectedAptHistoryQuery.isLoading ? (
+                  <p style={{ fontSize: '12px', color: '#64748b' }}>Loading appointment history…</p>
+                ) : !(selectedAptHistoryQuery.data?.length) ? (
+                  <p style={{ fontSize: '12px', color: '#64748b' }}>No history entries recorded yet.</p>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12px' }}>
+                    {selectedAptHistoryQuery.data.map(h => (
+                      <div key={h.id} style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 10px', background: '#f8fafc', borderRadius: '6px' }}>
+                        <span><strong>{h.event_type}</strong> {h.previous_status ? `(${h.previous_status} → ${h.new_status})` : h.new_status ? `(${h.new_status})` : ''} {h.reason ? `· ${h.reason}` : ''}</span>
+                        <small style={{ color: '#64748b' }}>{new Date(h.created_at).toLocaleString()}</small>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div style={{ marginTop: '18px', paddingTop: '14px', borderTop: '1px solid #e2e8f0', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '16px' }}>
+              <div>
+                <strong style={{ fontSize: '13px', display: 'block', marginBottom: '8px' }}>Available Time Slots (Next 5 Days)</strong>
+                {availabilityQuery.isLoading ? (
+                  <p style={{ fontSize: '12px', color: '#64748b' }}>Calculating available slots…</p>
+                ) : !(availabilityQuery.data?.length) ? (
+                  <p style={{ fontSize: '12px', color: '#64748b' }}>No open slots in the next 5 days.</p>
+                ) : (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                    {availabilityQuery.data.slice(0, 12).map(slot => (
+                      <span key={slot.start_time_utc} style={{ fontSize: '11px', padding: '4px 8px', background: '#f1f5f9', borderRadius: '6px', border: '1px solid #e2e8f0' }}>
+                        {slot.local_date} {slot.local_start}–{slot.local_end} ({slot.timezone})
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <strong style={{ fontSize: '13px', display: 'block', marginBottom: '8px' }}>Booking Configuration</strong>
+                {bookingConfigQuery.isLoading ? (
+                  <p style={{ fontSize: '12px', color: '#64748b' }}>Loading booking settings…</p>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '12px' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '8px' }}>
+                      <label>Timezone
+                        <input type="text" value={cfgTimezone} onChange={e => setCfgTimezone(e.target.value)} style={{ width: '100%', padding: '4px 6px', borderRadius: '6px', border: '1px solid #cbd5e1' }} />
+                      </label>
+                      <label>Duration (min)
+                        <input type="number" min={5} max={480} value={cfgDuration} onChange={e => setCfgDuration(Number(e.target.value))} style={{ width: '100%', padding: '4px 6px', borderRadius: '6px', border: '1px solid #cbd5e1' }} />
+                      </label>
+                      <label>Buffer (min)
+                        <input type="number" min={0} max={180} value={cfgBuffer} onChange={e => setCfgBuffer(Number(e.target.value))} style={{ width: '100%', padding: '4px 6px', borderRadius: '6px', border: '1px solid #cbd5e1' }} />
+                      </label>
+                    </div>
+                    <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                        <input type="checkbox" checked={cfgRequireConfirm} onChange={e => setCfgRequireConfirm(e.target.checked)} /> Require confirmation
+                      </label>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                        <input type="checkbox" checked={cfgAllowCancel} onChange={e => setCfgAllowCancel(e.target.checked)} /> Allow cancellation
+                      </label>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                        <input type="checkbox" checked={cfgAllowReschedule} onChange={e => setCfgAllowReschedule(e.target.checked)} /> Allow rescheduling
+                      </label>
+                    </div>
+                    <div>
+                      <button
+                        type="button"
+                        className="site-btn-primary"
+                        disabled={cfgSaving}
+                        style={{ fontSize: '12px', padding: '5px 12px' }}
+                        onClick={async () => {
+                          setCfgSaving(true)
+                          try {
+                            await api('/booking/config', {
+                              method: 'PUT',
+                              body: JSON.stringify({
+                                timezone: cfgTimezone,
+                                booking_settings: {
+                                  appointment_duration_minutes: cfgDuration,
+                                  buffer_minutes: cfgBuffer,
+                                  require_confirmation: cfgRequireConfirm,
+                                  allow_cancellation: cfgAllowCancel,
+                                  allow_rescheduling: cfgAllowReschedule,
+                                },
+                              }),
+                            })
+                            qc.invalidateQueries({ queryKey: ['client-booking-config'] })
+                            qc.invalidateQueries({ queryKey: ['client-booking-availability'] })
+                            setNotice('Booking configuration saved.')
+                          } catch (err) {
+                            setNotice(err instanceof Error ? err.message : 'Unable to save booking configuration.')
+                          } finally {
+                            setCfgSaving(false)
+                          }
+                        }}
+                      >
+                        {cfgSaving ? 'Saving…' : 'Save Booking Settings'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
         )}
 
@@ -1284,11 +1483,20 @@ export function ClientPortal({
         {activeTab === 'performance' && (
           <div className="swift-stack">
             <div className="swift-2col">
-              <RevenueTrendChart
-                title="Funnel Conversion & Revenue Trend"
-                total={pipelineFormatted}
-                growth={`${totalLeads} leads · ${qualPct}% qualification rate`}
-              />
+              {(() => {
+                const perfTotalLeads = overviewQuery.data?.totalLeads ?? liveLeads.length
+                const perfQualLeads = overviewQuery.data?.qualifiedLeads ?? liveLeads.filter(l => l.status === 'qualified' || l.status === 'booked').length
+                const perfQualPct = perfTotalLeads > 0 ? Math.round((perfQualLeads / perfTotalLeads) * 100) : 0
+                const perfPipelineVal = overviewQuery.data?.totalPipelineValue ?? 0
+                const perfPipelineFormatted = perfPipelineVal >= 1_000_000 ? `$${(perfPipelineVal / 1_000_000).toFixed(1)}M` : perfPipelineVal > 0 ? `$${(perfPipelineVal / 1000).toFixed(0)}K` : `${perfTotalLeads} leads`
+                return (
+                  <RevenueTrendChart
+                    title="Funnel Conversion & Revenue Trend"
+                    total={perfPipelineFormatted}
+                    growth={`${perfTotalLeads} leads · ${perfQualPct}% qualification rate`}
+                  />
+                )
+              })()}
               <AcquisitionSourcesDonut />
             </div>
 
@@ -1645,35 +1853,134 @@ export function ClientPortal({
         {/* 10. NOTIFICATIONS */}
         {activeTab === 'notifications' && (
           <div className="panel" style={{ padding: '20px' }}>
-            <h2 style={{ margin: '0 0 14px', fontSize: '16px' }}>Notifications & Alerts</h2>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginBottom: '14px' }}>
+              <h2 style={{ margin: 0, fontSize: '16px' }}>Notifications &amp; Alerts ({unreadNotifs} unread)</h2>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                <select
+                  aria-label="Filter notifications by category"
+                  value={notifCategoryFilter}
+                  onChange={e => { setNotifCategoryFilter(e.target.value); setNotifPage(0) }}
+                  style={{ fontSize: '12px', padding: '5px 8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+                >
+                  <option value="">All Categories</option>
+                  <option value="enquiry_received">New Enquiry</option>
+                  <option value="qualification_completed">Qualification</option>
+                  <option value="appointment_booked">Appointment Booked</option>
+                  <option value="appointment_confirmed">Appointment Confirmed</option>
+                  <option value="appointment_rescheduled">Appointment Rescheduled</option>
+                  <option value="appointment_no_show">No-Show</option>
+                  <option value="change_request_updated">Change Request Update</option>
+                  <option value="business_dna_approved">DNA Approved</option>
+                  <option value="business_dna_changes">DNA Changes Requested</option>
+                  <option value="integration_failed">Integration Issue</option>
+                  <option value="workflow_failed">Workflow Failure</option>
+                </select>
+                <select
+                  aria-label="Filter notifications by read status"
+                  value={notifReadFilter}
+                  onChange={e => { setNotifReadFilter(e.target.value as '' | 'false' | 'true'); setNotifPage(0) }}
+                  style={{ fontSize: '12px', padding: '5px 8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+                >
+                  <option value="">All Status</option>
+                  <option value="false">Unread Only</option>
+                  <option value="true">Read Only</option>
+                </select>
+                {unreadNotifs > 0 && (
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    onClick={async () => {
+                      try {
+                        await api('/notifications/read-all', { method: 'POST' })
+                        qc.invalidateQueries({ queryKey: ['client-notifications'] })
+                        qc.invalidateQueries({ queryKey: ['client-notifications-unread-count'] })
+                      } catch {
+                        setNotice('Unable to mark all notifications as read.')
+                      }
+                    }}
+                  >
+                    <CheckCircle2 size={14} /> Mark All Read
+                  </button>
+                )}
+              </div>
+            </div>
+            {notifications.isLoading && <p style={{ fontSize: '13px', color: '#64748b' }}>Loading notifications…</p>}
+            {notifications.isError && (
+              <p style={{ fontSize: '13px', color: '#dc2626' }}>
+                Unable to load notifications: {notifications.error instanceof Error ? notifications.error.message : 'Request failed.'}
+              </p>
+            )}
             <div className="ws-cards-list">
+              {!notifications.isLoading && !notifications.isError && (notifications.data ?? []).length === 0 && (
+                <p style={{ fontSize: '13px', color: '#64748b' }}>No notifications match your current filters.</p>
+              )}
               {(notifications.data ?? []).map(n => (
                 <div key={n.id} className="ws-manage-card">
                   <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                       {!n.read && <span className="status-pill pill-purple">NEW</span>}
                       <strong>{n.title}</strong>
+                      <small style={{ color: '#64748b' }}>· {new Date(n.created_at).toLocaleString()}</small>
                     </div>
                     <p style={{ margin: '4px 0 0', fontSize: '13px', color: '#475569' }}>{n.body}</p>
                   </div>
-                  {!n.read && (
-                    <button
-                      type="button"
-                      className="secondary-button"
-                      onClick={async () => {
-                        try {
-                          await api(`/notifications/${n.id}/read`, { method: 'POST' })
-                          qc.invalidateQueries({ queryKey: ['client-notifications'] })
-                        } catch {
-                          setNotice('Unable to mark notification as read.')
-                        }
-                      }}
-                    >
-                      <CheckCircle2 size={14} /> Mark Read
-                    </button>
-                  )}
+                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                    {n.entity_type === 'lead' && n.entity_id && (
+                      <button
+                        type="button"
+                        className="secondary-button"
+                        onClick={() => {
+                          setSelectedLeadId(n.entity_id!)
+                          setActiveTab('leads')
+                        }}
+                      >
+                        View Lead
+                      </button>
+                    )}
+                    {n.entity_type === 'appointment' && (
+                      <button type="button" className="secondary-button" onClick={() => setActiveTab('appointments')}>
+                        View Bookings
+                      </button>
+                    )}
+                    {n.entity_type === 'change_request' && (
+                      <button type="button" className="secondary-button" onClick={() => setActiveTab('request_changes')}>
+                        View Requests
+                      </button>
+                    )}
+                    {n.entity_type === 'business_dna' && (
+                      <button type="button" className="secondary-button" onClick={() => setActiveTab('business_profile')}>
+                        View Business DNA
+                      </button>
+                    )}
+                    {!n.read && (
+                      <button
+                        type="button"
+                        className="secondary-button"
+                        onClick={async () => {
+                          try {
+                            await api(`/notifications/${n.id}/read`, { method: 'POST' })
+                            qc.invalidateQueries({ queryKey: ['client-notifications'] })
+                            qc.invalidateQueries({ queryKey: ['client-notifications-unread-count'] })
+                          } catch {
+                            setNotice('Unable to mark notification as read.')
+                          }
+                        }}
+                      >
+                        <CheckCircle2 size={14} /> Mark Read
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '12px' }}>
+              <button type="button" className="secondary-button" disabled={notifPage === 0} onClick={() => setNotifPage(p => Math.max(0, p - 1))}>
+                Previous
+              </button>
+              <small style={{ color: '#64748b' }}>Page {notifPage + 1}</small>
+              <button type="button" className="secondary-button" disabled={(notifications.data ?? []).length < 25} onClick={() => setNotifPage(p => p + 1)}>
+                Next
+              </button>
             </div>
           </div>
         )}
