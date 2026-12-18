@@ -61,6 +61,10 @@ import { persistQualificationEvaluation, type MemoryQualificationRecord } from '
 import { getRequestId, logEvent, requestCorrelationMiddleware } from './logger.ts'
 import { createRateLimitMiddleware, RATE_LIMIT_POLICIES } from './rate-limit.ts'
 import { createLeadRoutes } from './lead-routes.ts'
+import { createWorkflowRoutes } from './workflow-routes.ts'
+import { createCalendarRoutes } from './calendar-routes.ts'
+import { createEmailRoutes } from './email-routes.ts'
+import { ingestWorkflowEvent } from './workflow-engine.ts'
 import {
   createNotificationRoutes,
   persistWorkspaceNotification,
@@ -1344,6 +1348,14 @@ app.post('/webhooks/whatsapp', async (c) => {
     memoryMessages.push(incomingMsg)
     conv.updated_at = new Date().toISOString()
 
+    await autoQualifyLeadRecord(env, demoWorkspace, {
+      leadId: lead.id,
+      name: lead.name,
+      email: lead.email,
+      phone: fromPhone,
+      serviceInquiry: textBody,
+    }, undefined, msgObj?.id ? `wa-qual:${msgObj.id}` : undefined)
+
     return c.json({ status: 'received', message_id: incomingMsg.id, lead_id: lead.id })
   }
 
@@ -1389,6 +1401,15 @@ app.post('/webhooks/whatsapp', async (c) => {
         })
       })
       leadId = newLead?.[0]?.id
+      if (leadId) {
+        await autoQualifyLeadRecord(env, targetWorkspaceId, {
+          leadId,
+          name: profileName,
+          email: `${phoneClean}@inbound.whatsapp`,
+          phone: phoneClean,
+          serviceInquiry: textBody,
+        }, undefined, msgObj?.id ? `wa-qual:${msgObj.id}` : `wa-qual:${leadId}`)
+      }
     }
 
     if (leadId) {
@@ -1850,6 +1871,21 @@ app.route('/', createLeadRoutes({
   errorResponse,
   mapLead,
   memoryLeads,
+  onLeadUpdated: async ({ env: routeEnv, workspaceId, lead, accessToken }) => {
+    await autoQualifyLeadRecord(routeEnv as RuntimeEnv, workspaceId, {
+      leadId: String(lead.id),
+      name: String(lead.name ?? 'Lead'),
+      email: lead.email ? String(lead.email) : undefined,
+      phone: lead.phone ? String(lead.phone) : undefined,
+      serviceInquiry: String(lead.service ?? lead.requirements ?? lead.notes ?? ''),
+      budgetText: lead.budget ? String(lead.budget) : undefined,
+      budgetNumeric: typeof lead.budget_numeric === 'number' ? lead.budget_numeric : undefined,
+      location: lead.location ? String(lead.location) : undefined,
+      timelineText: lead.timeline ? String(lead.timeline) : undefined,
+      timelineDays: typeof lead.timeline_days === 'number' ? lead.timeline_days : undefined,
+      financingStatus: lead.financing_status ? String(lead.financing_status) : undefined,
+    }, accessToken)
+  },
 }))
 
 app.post('/leads', async (c) => {
@@ -5896,6 +5932,16 @@ app.post('/admin/business-dna/:workspaceId/approve', async (c) => {
       })
       if (!rows[0]) return c.json({ error: { code: 'NOT_FOUND', message: 'Business DNA record not found.' } }, 404)
       await recordWorkspaceNotification(env, wsId, 'business_dna_approved', `Business DNA v${nextVersion} Approved`, notes)
+      await ingestWorkflowEvent(env, {
+        workspace_id: wsId,
+        event_type: 'business_dna.approved',
+        entity_type: 'business_dna',
+        entity_id: wsId,
+        source: 'admin_portal',
+        idempotency_key: `dna-approved:${wsId}:v${nextVersion}`,
+        schema_version: '1.0',
+        payload: { dna_version: nextVersion, approved_by: actor.userId },
+      }, { memoryNotifications }).catch((err) => logEvent('warn', 'workflow_event_ingest_failed', { wsId, eventType: 'business_dna.approved', error: err }))
       return c.json({ data: { ...rows[0], dna: rows[0].dna_payload ?? rows[0].dna } })
     }
     const record = memoryBusinessDna[wsId]
@@ -5919,6 +5965,16 @@ app.post('/admin/business-dna/:workspaceId/approve', async (c) => {
       ...(memoryBusinessDnaVersions[wsId] ?? []),
     ]
     await recordWorkspaceNotification(env, wsId, 'business_dna_approved', `Business DNA v${nextVersion} Approved`, notes)
+    await ingestWorkflowEvent(env, {
+      workspace_id: wsId,
+      event_type: 'business_dna.approved',
+      entity_type: 'business_dna',
+      entity_id: wsId,
+      source: 'admin_portal',
+      idempotency_key: `dna-approved:${wsId}:v${nextVersion}`,
+      schema_version: '1.0',
+      payload: { dna_version: nextVersion, approved_by: actor.userId },
+    }, { memoryNotifications }).catch((err) => logEvent('warn', 'workflow_event_ingest_failed', { wsId, eventType: 'business_dna.approved', error: err }))
     return c.json({ data: record })
   } catch (error) { return errorResponse(c, error) }
 })
@@ -6074,19 +6130,6 @@ const memoryReminderConfigs: Record<string, ReminderConfig> = {}
 const memoryBookingConfigs: Record<string, WorkspaceBookingConfig> = {}
 const memoryAppointmentHistory: AppointmentHistoryRecord[] = []
 
-app.route('/', createBookingRoutes({
-  localEnv,
-  requireActor,
-  requireAdmin,
-  errorResponse,
-  memoryBookingConfigs,
-  memoryReminderConfigs,
-  memoryAppointments,
-  memoryAppointmentHistory,
-  memoryScheduledActions,
-  recordNotification: recordWorkspaceNotification,
-}))
-
 app.route('/', createSchedulerRoutes({
   localEnv,
   requireActor,
@@ -6101,12 +6144,59 @@ app.route('/', createSchedulerRoutes({
   recordNotification: recordWorkspaceNotification,
 }))
 
+app.route('/', createBookingRoutes({
+  localEnv,
+  requireActor,
+  requireAdmin,
+  errorResponse,
+  memoryBookingConfigs,
+  memoryReminderConfigs,
+  memoryAppointments,
+  memoryAppointmentHistory,
+  memoryScheduledActions,
+  recordNotification: recordWorkspaceNotification,
+}))
+
 app.route('/', createNotificationRoutes({
   localEnv,
   requireActor,
   requireAdmin,
   errorResponse,
   memoryNotifications,
+}))
+
+app.route('/', createWorkflowRoutes({
+  localEnv,
+  requireActor,
+  requireAdmin,
+  errorResponse,
+  retrieveApprovedDna: (env, workspaceId) => retrieveApprovedBusinessDna(env, '', workspaceId),
+}))
+
+app.route('/', createCalendarRoutes({
+  localEnv,
+  requireActor,
+  requireAdmin,
+  errorResponse,
+  memoryBookingConfigs,
+  memoryAppointments,
+  memoryLeads,
+  memoryQualifications: memoryQualificationEvaluations,
+  memoryConversations,
+  memoryDna: memoryBusinessDna,
+  memoryDnaVersions: memoryBusinessDnaVersions,
+}))
+
+app.route('/', createEmailRoutes({
+  localEnv,
+  requireActor,
+  errorResponse,
+  memoryLeads,
+  memoryConversations,
+  memoryNotifications,
+  memoryDna: memoryBusinessDna,
+  memoryDnaVersions: memoryBusinessDnaVersions,
+  autoQualifyLead: (env, workspaceId, leadInput) => autoQualifyLeadRecord(env as RuntimeEnv, workspaceId, leadInput),
 }))
 
 app.get('/team', async (c) => {
@@ -6243,7 +6333,8 @@ async function autoQualifyLeadRecord(
     financingStatus?: string
     answers?: Record<string, unknown>
   },
-  accessToken?: string
+  accessToken?: string,
+  idempotencyKey?: string
 ) {
   const dnaResolution = await retrieveApprovedBusinessDna(env, accessToken ?? '', workspaceId)
 
@@ -6261,6 +6352,7 @@ async function autoQualifyLeadRecord(
     leadId: leadInput.leadId,
     evaluation,
     dnaApproved: dnaResolution.ok,
+    idempotencyKey,
     memoryQualificationEvaluations,
     memoryLeads,
   })
@@ -6292,6 +6384,34 @@ async function autoQualifyLeadRecord(
       logEvent('warn', 'lead_qualification_prefs_patch_failed', { workspaceId, leadId: leadInput.leadId, error: err })
     })
   }
+
+  await ingestWorkflowEvent(
+    env,
+    {
+      workspace_id: workspaceId,
+      event_type: dnaResolution.ok ? 'lead.qualification.completed' : 'lead.qualification.failed',
+      entity_type: 'lead',
+      entity_id: leadInput.leadId,
+      source: 'qualification_engine',
+      idempotency_key: `qual:${leadInput.leadId}:${idempotencyKey ?? evaluation.evaluated_at}`,
+      schema_version: '1.0',
+      payload: {
+        lead_id: leadInput.leadId,
+        evaluation_id: idempotencyKey ?? evaluation.evaluated_at,
+        qualification_status: evaluation.qualification_status,
+        score: evaluation.score,
+        dna_version: evaluation.dna_version,
+      },
+    },
+    { memoryNotifications }
+  ).catch((err) => {
+    logEvent('warn', 'workflow_event_ingest_failed', {
+      workspaceId,
+      eventType: dnaResolution.ok ? 'lead.qualification.completed' : 'lead.qualification.failed',
+      leadId: leadInput.leadId,
+      error: err,
+    })
+  })
 
   return evaluation
 }

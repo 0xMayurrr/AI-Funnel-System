@@ -236,7 +236,7 @@ test('Phase 1 Admin-Client Communication: change requests, DNA approval, handove
   const notifsRes = await app.request('/api/v1/notifications', { headers: clientHeaders }, demoEnv)
   assert.equal(notifsRes.status, 200)
   const notifs = (await notifsRes.json() as { data: Array<{ type: string; title: string }> }).data
-  assert.ok(notifs.some(n => n.type === 'change_request' && n.title.includes('Update Waterfront Hero Copy')))
+  assert.ok(notifs.some(n => (n.type === 'change_request' || n.type === 'change_request_updated') && n.title.includes('Update Waterfront Hero Copy')))
   assert.ok(notifs.some(n => n.type === 'business_dna_approved'))
   assert.ok(notifs.some(n => n.type === 'handover'))
   assert.ok(notifs.some(n => n.type === 'task_updated'))

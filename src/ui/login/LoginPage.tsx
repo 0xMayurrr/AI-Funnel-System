@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import {
   ShieldCheck, Command, ArrowRight, Building2, UserCheck,
   Sparkles, Check, KeyRound, AlertCircle, LoaderCircle,
-  Zap
+  Zap, Eye, EyeOff
 } from 'lucide-react'
 
 export function LoginPage({
@@ -12,8 +12,10 @@ export function LoginPage({
   onLoginSuccess: (role: 'admin' | 'client', email: string) => void
   onBackToWebsite?: () => void
 }) {
-  const [email, setEmail] = useState('')
+  const [email, setEmail] = useState(() => localStorage.getItem('buildicy_saved_email') ?? '')
   const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
+  const [rememberMe, setRememberMe] = useState(() => Boolean(localStorage.getItem('buildicy_saved_email')))
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const [errorMessage, setErrorMessage] = useState('')
@@ -67,6 +69,11 @@ export function LoginPage({
         localStorage.removeItem('buildicy_workspace_id')
       }
 
+      if (rememberMe) {
+        localStorage.setItem('buildicy_saved_email', userEmail)
+      } else {
+        localStorage.removeItem('buildicy_saved_email')
+      }
       setNotice(`Authenticated as ${userEmail}. Redirecting to ${role === 'admin' ? 'Agency Back Office' : 'Client Portal'}...`)
       setTimeout(() => {
         onLoginSuccess(role, userEmail)
@@ -276,13 +283,38 @@ export function LoginPage({
 
               <div className="form-field-group">
                 <label>Password</label>
+                <div style={{ position: 'relative' }}>
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    value={password}
+                    onChange={e => setPassword(e.target.value)}
+                    placeholder="••••••••••••"
+                    style={{ paddingRight: '40px' }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword(v => !v)}
+                    style={{ position: 'absolute', right: '10px', top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', cursor: 'pointer', color: '#64748b', padding: '2px', display: 'flex', alignItems: 'center' }}
+                    tabIndex={-1}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  >
+                    {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                  </button>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', margin: '-4px 0 4px' }}>
                 <input
-                  type="password"
-                  required
-                  value={password}
-                  onChange={e => setPassword(e.target.value)}
-                  placeholder="••••••••••••"
+                  id="remember-me"
+                  type="checkbox"
+                  checked={rememberMe}
+                  onChange={e => setRememberMe(e.target.checked)}
+                  style={{ width: '15px', height: '15px', cursor: 'pointer', accentColor: '#6366f1' }}
                 />
+                <label htmlFor="remember-me" style={{ fontSize: '13px', color: '#475569', cursor: 'pointer', userSelect: 'none' }}>
+                  Remember my email
+                </label>
               </div>
 
               <button

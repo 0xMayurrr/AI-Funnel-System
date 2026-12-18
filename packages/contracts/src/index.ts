@@ -353,4 +353,88 @@ export const followUpTaskOutcomeSchema = z.object({
 })
 export type FollowUpTaskOutcomeInput = z.infer<typeof followUpTaskOutcomeSchema>
 
+// Module 02: Production Lead Lifecycle, Update, Assignment & Deduplication Contracts
+export const leadLifecycleStates = [
+  'new',
+  'unassigned',
+  'assigned',
+  'contacted',
+  'in_progress',
+  'qualified',
+  'disqualified',
+  'booking_pending',
+  'booked',
+  'attended',
+  'no_show',
+  'follow_up_required',
+  'converted',
+  'lost',
+  'archived',
+] as const
+export type LeadLifecycleState = (typeof leadLifecycleStates)[number]
+
+export const LIFECYCLE_TO_STAGE: Record<LeadLifecycleState, CanonicalLeadStage> = {
+  new: 'NEW',
+  unassigned: 'NEW',
+  assigned: 'CONTACTED',
+  contacted: 'CONTACTED',
+  in_progress: 'QUALIFYING',
+  qualified: 'QUALIFIED',
+  disqualified: 'DISQUALIFIED',
+  booking_pending: 'QUALIFIED',
+  booked: 'APPOINTMENT_BOOKED',
+  attended: 'VISITED',
+  no_show: 'NO_SHOW',
+  follow_up_required: 'RECOVERY_FOLLOW_UP',
+  converted: 'WON',
+  lost: 'LOST',
+  archived: 'ARCHIVED',
+}
+
+export function stageToLegacyStatus(stage: CanonicalLeadStage): LeadStatus {
+  if (['APPOINTMENT_BOOKED', 'REMINDED', 'RESCHEDULED'].includes(stage)) return 'booked'
+  if (stage === 'DISQUALIFIED') return 'unqualified'
+  if (['QUALIFIED', 'VISITED', 'WON'].includes(stage)) return 'qualified'
+  if (['CONTACTED', 'QUALIFYING', 'RECOVERY_FOLLOW_UP', 'NO_SHOW'].includes(stage)) return 'contacted'
+  return 'new'
+}
+
+export const leadUpdateSchema = z.object({
+  name: z.string().trim().min(1).max(160).optional(),
+  email: z.string().email().max(254).optional(),
+  phone: z.string().trim().max(40).optional(),
+  whatsapp_number: z.string().trim().max(40).optional(),
+  company: z.string().trim().max(160).optional(),
+  service: z.string().trim().max(2000).optional(),
+  requirements: z.string().trim().max(4000).optional(),
+  budget: z.string().trim().max(120).optional(),
+  budget_numeric: z.number().nonnegative().optional(),
+  currency: z.string().trim().min(3).max(8).optional(),
+  location: z.string().trim().max(200).optional(),
+  timeline: z.string().trim().max(120).optional(),
+  timeline_days: z.number().int().nonnegative().optional(),
+  financing_status: z.string().trim().max(120).optional(),
+  preferred_channel: z.enum(['web', 'whatsapp', 'email', 'phone', 'sms']).optional(),
+  opt_out: z.boolean().optional(),
+  next_action_due_at: z.string().nullable().optional(),
+})
+
+export const leadLifecycleUpdateSchema = z.object({
+  stage: z.enum(canonicalLeadStages).optional(),
+  lifecycle_state: z.enum(leadLifecycleStates).optional(),
+  reason: z.string().trim().max(500).optional(),
+  override: z.boolean().optional(),
+})
+
+export const leadArchiveSchema = z.object({
+  reason: z.string().trim().min(2).max(500).default('Archived by workspace operator'),
+})
+
+export const leadDuplicateResolveSchema = z.object({
+  action: z.enum(['link', 'merge', 'dismiss']),
+  canonical_lead_id: z.string().optional(),
+  reason: z.string().trim().max(500).optional(),
+})
+
+
 

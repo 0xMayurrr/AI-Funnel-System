@@ -8,4 +8,9 @@ export default defineConfig({
       '/api': process.env.VITE_API_TARGET || 'http://localhost:8787',
     },
   },
+  preview: {
+    proxy: {
+      '/api': process.env.VITE_API_TARGET || 'http://localhost:8787',
+    },
+  },
 })

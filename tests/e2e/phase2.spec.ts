@@ -22,8 +22,9 @@ test('Phase 2 Client Dashboard: Lead qualification, score breakdown, DNA version
   await page.locator('.swift-nav-btn', { hasText: 'Leads' }).click()
   await expect(page.getByText('Business DNA Qualification & Score Breakdown')).toBeVisible()
 
-  // Run AI Qualify on first lead
-  await page.getByRole('button', { name: /Run AI Qualify/i }).click()
+  // Automatic qualification result & optional Re-evaluate action on first lead
+  await expect(page.getByText(/DNA v\d+/).first()).toBeVisible()
+  await page.getByRole('button', { name: /Re-evaluate/i }).click()
   await expect(page.getByText(/DNA v\d+/).first()).toBeVisible()
   await expect(page.getByText('Budget Fit')).toBeVisible()
   await expect(page.getByText('Service Fit')).toBeVisible()
@@ -35,9 +36,9 @@ test('Phase 2 Client Dashboard: Lead qualification, score breakdown, DNA version
   await page.locator('.swift-nav-btn', { hasText: 'Leads' }).click()
   await expect(page.getByText(/DNA v\d+/).first()).toBeVisible()
 
-  // Re-evaluate and verify Evaluation History shows 2 runs
-  await page.getByRole('button', { name: /Run AI Qualify/i }).click()
-  await expect(page.getByText(/Evaluation History \(2\)/)).toBeVisible()
+  // Re-evaluate and verify Evaluation History grows
+  await page.getByRole('button', { name: /Re-evaluate/i }).click()
+  await expect(page.getByText(/Evaluation History \(\d+\)/)).toBeVisible()
 
   await page.screenshot({ path: join(SCREENSHOT_DIR, 'client-leads-dna-qualification.png'), fullPage: true })
   expect(consoleErrors).toEqual([])

@@ -11,6 +11,7 @@ import { api } from '../App'
 
 const BusinessDnaPanel = lazy(() => import('../components/BusinessDnaPanel').then(m => ({ default: m.BusinessDnaPanel })))
 const IntegrationHub = lazy(() => import('./IntegrationHub').then(m => ({ default: m.IntegrationHub })))
+const ClientWorkflowJourney = lazy(() => import('../client/ClientWorkflowJourney').then(m => ({ default: m.ClientWorkflowJourney })))
 
 type WorkspaceItem = {
   id: string
@@ -247,6 +248,131 @@ export function BackOffice({
       setSelectedWsId(prod.id)
     }
   }, [workspaces.data, selectedWsId])
+
+  const [jobStateFilter, setJobStateFilter] = useState('')
+  const adminScheduledJobs = useQuery({
+    queryKey: ['admin-scheduled-jobs', jobStateFilter],
+    queryFn: () => {
+      const params = new URLSearchParams({ limit: '50' })
+      if (jobStateFilter) params.set('state', jobStateFilter)
+      return api<Array<{
+        id: string
+        workspace_id: string
+        action_type: string
+        entity_type?: string | null
+        entity_id?: string | null
+        run_at: string
+        state: string
+        attempts: number
+        max_attempts: number
+        last_error?: string | null
+        next_retry_at?: string | null
+      }>>(`/admin/scheduled-jobs?${params.toString()}`)
+    },
+  })
+
+  const [wfStateFilter, setWfStateFilter] = useState('')
+  const [selectedWorkflowId, setSelectedWorkflowId] = useState<string | null>(null)
+  const adminWorkflowExecutions = useQuery({
+    queryKey: ['admin-workflow-executions', wfStateFilter],
+    queryFn: () => {
+      const params = new URLSearchParams({ limit: '50' })
+      if (wfStateFilter) params.set('state', wfStateFilter)
+      return api<Array<{
+        id: string
+        workspace_id: string
+        event_type?: string | null
+        definition_version?: number | null
+        entity_type?: string | null
+        entity_id?: string | null
+        state: string
+        attempt: number
+        max_attempts: number
+        last_error?: string | null
+        created_at: string
+      }>>(`/admin/workflows/executions?${params.toString()}`)
+    },
+  })
+  const adminWorkflowDetail = useQuery({
+    queryKey: ['admin-workflow-detail', selectedWorkflowId],
+    enabled: Boolean(selectedWorkflowId),
+    queryFn: () => api<{
+      execution: Record<string, unknown>
+      steps: Array<{
+        id: string
+        step_index: number
+        step_key: string
+        step_name: string
+        step_type: string
+        status: string
+        attempt: number
+        error_message?: string | null
+      }>
+    }>(`/admin/workflows/executions/${selectedWorkflowId}`),
+  })
+
+  const [adminAptStatusFilter, setAdminAptStatusFilter] = useState('')
+  const [selectedAdminAptId, setSelectedAdminAptId] = useState<string | null>(null)
+  const [overrideStatus, setOverrideStatus] = useState<'pending' | 'confirmed' | 'rescheduled' | 'cancelled' | 'completed' | 'no_show'>('confirmed')
+  const [aptOverrideReason, setAptOverrideReason] = useState('')
+
+  const adminAppointmentsQuery = useQuery({
+    queryKey: ['admin-appointments', selectedWsId, adminAptStatusFilter],
+    queryFn: () => {
+      const params = new URLSearchParams({ limit: '50' })
+      if (selectedWsId) params.set('workspace_id', selectedWsId)
+      if (adminAptStatusFilter) params.set('status', adminAptStatusFilter)
+      return api<Array<{ id: string; workspace_id: string; lead_id: string; title?: string; booking_reference?: string; start_time?: string; scheduled_at?: string; timezone?: string; status: string; location?: string }>>(`/admin/appointments?${params.toString()}`)
+    },
+  })
+
+  const adminAptHistoryQuery = useQuery({
+    queryKey: ['admin-appointment-history', selectedAdminAptId],
+    enabled: Boolean(selectedAdminAptId),
+    queryFn: () =>
+      api<Array<{ id: string; event_type: string; previous_status?: string | null; new_status?: string | null; actor_type: string; reason?: string | null; created_at: string }>>(`/admin/appointments/${selectedAdminAptId}/history`),
+  })
+
+  const adminBookingConfigQuery = useQuery({
+    queryKey: ['admin-booking-config', selectedWsId],
+    enabled: Boolean(selectedWsId),
+    queryFn: () =>
+      api<{ timezone?: string; booking_url?: string; booking_settings?: { appointment_duration_minutes?: number; buffer_minutes?: number; require_confirmation?: boolean } } | null>(`/admin/workspaces/${selectedWsId}/booking-config`),
+  })
+  const adminBCalendarQuery = useQuery({
+    queryKey: ['admin-b-calendar-entitlement', selectedWsId],
+    enabled: Boolean(selectedWsId),
+    queryFn: () =>
+      api<{
+        entitlement: {
+          workspace_id: string
+          enabled: boolean
+          plan_tier: 'none' | 'pro' | 'enterprise'
+          ai_enabled: boolean
+          features: Record<string, boolean>
+          activated_at: string | null
+          revoked_at: string | null
+        }
+        recent_usage_count: number
+      }>(`/admin/b-calendar/entitlements/${selectedWsId}`),
+  })
+  const saveBCalendarEntitlement = async (patch: {
+    enabled: boolean
+    plan_tier: 'none' | 'pro' | 'enterprise'
+    ai_enabled: boolean
+    features: Record<string, boolean>
+  }) => {
+    try {
+      await api(`/admin/b-calendar/entitlements/${selectedWsId}`, {
+        method: 'PUT',
+        body: JSON.stringify(patch),
+      })
+      qc.invalidateQueries({ queryKey: ['admin-b-calendar-entitlement', selectedWsId] })
+      setNotice('Buildicy Calendar (B Calendar) entitlement updated.')
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Unable to update B Calendar entitlement.')
+    }
+  }
 
   const billingUsage = useQuery({
     queryKey: ['admin-billing-usage', selectedWsId],
@@ -555,7 +681,7 @@ export function BackOffice({
     { id: 'automations', label: 'Automation Center', icon: RefreshCw, badge: automationRegistry.data?.length ?? 14 },
     { id: 'ai_config', label: 'AI Model & Rules', icon: Command },
     { id: 'leads_convos', label: 'Leads & Handover', icon: MessageSquare, badge: leads.data?.length ?? 0 },
-    { id: 'appointments_recovery', label: 'Bookings & Recovery', icon: Calendar, badge: appointments.data?.length ?? 0 },
+    { id: 'appointments_recovery', label: 'B Calendar', icon: Calendar, badge: appointments.data?.length ?? 0 },
     { id: 'integrations', label: 'Integrations Status', icon: Plug },
     { id: 'change_requests', label: 'Client Change Queue', icon: Inbox, badge: changeRequests.data?.filter(c => c.status === 'pending').length ?? 0 },
     { id: 'admin_notifications', label: 'Notifications', icon: Bell, badge: unreadAdminNotifs || undefined },
@@ -677,7 +803,7 @@ export function BackOffice({
               <RevenueTrendChart
                 title="Cross-Workspace Pipeline Recovered"
                 total={(() => {
-                  const total = memoryLeads.reduce((sum: number, l: { budget_numeric?: number }) => sum + (l.budget_numeric ?? 0), 0)
+                  const total = (leads.data ?? []).reduce((sum, l) => sum + (Number(String(l.budget ?? '').replace(/[^0-9.]/g, '')) || 0), 0)
                   if (total === 0) return `${(leads.data ?? []).length} leads`
                   return total >= 1_000_000 ? `$${(total / 1_000_000).toFixed(1)}M` : `$${(total / 1000).toFixed(0)}K`
                 })()}
@@ -725,6 +851,186 @@ export function BackOffice({
                 </table>
               </div>
             </div>
+
+            <div className="panel" style={{ padding: '20px', gridColumn: '1 / -1' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginBottom: '12px' }}>
+                <h2 style={{ margin: 0, fontSize: '16px' }}>Scheduled Jobs &amp; Reminder Queue</h2>
+                <select
+                  aria-label="Filter scheduled jobs by state"
+                  value={jobStateFilter}
+                  onChange={e => setJobStateFilter(e.target.value)}
+                  style={{ fontSize: '12px', padding: '5px 8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+                >
+                  <option value="">All States</option>
+                  <option value="pending">Pending</option>
+                  <option value="running">Processing</option>
+                  <option value="succeeded">Completed</option>
+                  <option value="retry">Retry Scheduled</option>
+                  <option value="failed">Failed</option>
+                  <option value="cancelled">Cancelled</option>
+                </select>
+              </div>
+              {adminScheduledJobs.isLoading && <p style={{ fontSize: '13px', color: '#64748b' }}>Loading scheduled jobs…</p>}
+              {adminScheduledJobs.isError && <p style={{ fontSize: '13px', color: '#dc2626' }}>Unable to load scheduled jobs.</p>}
+              {!adminScheduledJobs.isLoading && !adminScheduledJobs.isError && (adminScheduledJobs.data ?? []).length === 0 && (
+                <p style={{ fontSize: '13px', color: '#64748b' }}>No scheduled jobs in this state.</p>
+              )}
+              {(adminScheduledJobs.data ?? []).length > 0 && (
+                <div className="table-wrap">
+                  <table className="swift-table">
+                    <thead>
+                      <tr><th>Action</th><th>Run At</th><th>State</th><th>Attempts</th><th>Last Error</th><th>Control</th></tr>
+                    </thead>
+                    <tbody>
+                      {(adminScheduledJobs.data ?? []).map(job => (
+                        <tr key={job.id}>
+                          <td><code>{job.action_type}</code></td>
+                          <td>{new Date(job.run_at).toLocaleString()}</td>
+                          <td><span className={`status-pill ${job.state === 'failed' || job.state === 'cancelled' ? 'pill-rose' : job.state === 'succeeded' ? 'pill-green' : 'pill-purple'}`}>{job.state}</span></td>
+                          <td>{job.attempts}/{job.max_attempts}</td>
+                          <td style={{ fontSize: '12px', color: '#64748b', maxWidth: '260px' }}>{job.last_error || '—'}</td>
+                          <td>
+                            {(job.state === 'failed' || job.state === 'cancelled' || job.state === 'retry') && (
+                              <button
+                                type="button"
+                                className="secondary-button"
+                                style={{ fontSize: '11px', padding: '4px 8px' }}
+                                onClick={async () => {
+                                  try {
+                                    await api(`/admin/scheduled-jobs/${job.id}/retry`, { method: 'POST' })
+                                    qc.invalidateQueries({ queryKey: ['admin-scheduled-jobs'] })
+                                    setNotice('Scheduled job queued for retry.')
+                                  } catch {
+                                    setNotice('Unable to retry scheduled job.')
+                                  }
+                                }}
+                              >
+                                Retry
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            <div className="panel" style={{ padding: '20px', gridColumn: '1 / -1' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginBottom: '12px' }}>
+                <h2 style={{ margin: 0, fontSize: '16px' }}>Workflow Executions &amp; Routing Monitor</h2>
+                <select
+                  aria-label="Filter workflow executions by state"
+                  value={wfStateFilter}
+                  onChange={e => setWfStateFilter(e.target.value)}
+                  style={{ fontSize: '12px', padding: '5px 8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+                >
+                  <option value="">All States</option>
+                  <option value="queued">Queued</option>
+                  <option value="running">Running</option>
+                  <option value="completed">Completed</option>
+                  <option value="retrying">Retrying</option>
+                  <option value="waiting_for_approval">Waiting Approval</option>
+                  <option value="failed">Failed</option>
+                  <option value="timed_out">Timed Out</option>
+                  <option value="cancelled">Cancelled</option>
+                </select>
+              </div>
+              {adminWorkflowExecutions.isLoading && <p style={{ fontSize: '13px', color: '#64748b' }}>Loading workflow executions…</p>}
+              {adminWorkflowExecutions.isError && <p style={{ fontSize: '13px', color: '#dc2626' }}>Unable to load workflow executions.</p>}
+              {!adminWorkflowExecutions.isLoading && !adminWorkflowExecutions.isError && (adminWorkflowExecutions.data ?? []).length === 0 && (
+                <p style={{ fontSize: '13px', color: '#64748b' }}>No workflow executions in this state.</p>
+              )}
+              {(adminWorkflowExecutions.data ?? []).length > 0 && (
+                <div className="table-wrap">
+                  <table className="swift-table">
+                    <thead>
+                      <tr><th>Event</th><th>Entity</th><th>Version</th><th>State</th><th>Attempts</th><th>Last Error</th><th>Control</th></tr>
+                    </thead>
+                    <tbody>
+                      {(adminWorkflowExecutions.data ?? []).map(wf => (
+                        <tr key={wf.id}>
+                          <td><code>{wf.event_type || 'followup_sequence'}</code></td>
+                          <td style={{ fontSize: '12px' }}>{wf.entity_type ? `${wf.entity_type}:${wf.entity_id ?? ''}` : wf.id.slice(0, 8)}</td>
+                          <td>v{wf.definition_version ?? 1}</td>
+                          <td><span className={`status-pill ${wf.state === 'failed' || wf.state === 'timed_out' || wf.state === 'cancelled' ? 'pill-rose' : wf.state === 'completed' || wf.state === 'succeeded' ? 'pill-green' : 'pill-purple'}`}>{wf.state}</span></td>
+                          <td>{wf.attempt}/{wf.max_attempts}</td>
+                          <td style={{ fontSize: '12px', color: '#64748b', maxWidth: '240px' }}>{wf.last_error || '—'}</td>
+                          <td style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                            <button
+                              type="button"
+                              className="secondary-button"
+                              style={{ fontSize: '11px', padding: '4px 8px' }}
+                              onClick={() => setSelectedWorkflowId(selectedWorkflowId === wf.id ? null : wf.id)}
+                            >
+                              {selectedWorkflowId === wf.id ? 'Hide Steps' : 'Inspect'}
+                            </button>
+                            {(wf.state === 'failed' || wf.state === 'timed_out' || wf.state === 'partially_completed') && (
+                              <button
+                                type="button"
+                                className="secondary-button"
+                                style={{ fontSize: '11px', padding: '4px 8px' }}
+                                onClick={async () => {
+                                  try {
+                                    await api(`/admin/workflows/executions/${wf.id}/retry`, { method: 'POST' })
+                                    qc.invalidateQueries({ queryKey: ['admin-workflow-executions'] })
+                                    qc.invalidateQueries({ queryKey: ['admin-workflow-detail', wf.id] })
+                                    setNotice('Workflow execution retried.')
+                                  } catch {
+                                    setNotice('Unable to retry workflow execution.')
+                                  }
+                                }}
+                              >
+                                Retry
+                              </button>
+                            )}
+                            {(wf.state === 'pending' || wf.state === 'queued' || wf.state === 'retrying' || wf.state === 'waiting_for_approval') && (
+                              <button
+                                type="button"
+                                className="secondary-button"
+                                style={{ fontSize: '11px', padding: '4px 8px' }}
+                                onClick={async () => {
+                                  try {
+                                    await api(`/admin/workflows/executions/${wf.id}/cancel`, { method: 'POST' })
+                                    qc.invalidateQueries({ queryKey: ['admin-workflow-executions'] })
+                                    qc.invalidateQueries({ queryKey: ['admin-workflow-detail', wf.id] })
+                                    setNotice('Workflow execution cancelled.')
+                                  } catch {
+                                    setNotice('Unable to cancel workflow execution.')
+                                  }
+                                }}
+                              >
+                                Cancel
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              {selectedWorkflowId && (
+                <div style={{ marginTop: '14px', padding: '12px', borderRadius: '8px', background: '#f8fafc', border: '1px solid #e2e8f0' }}>
+                  <h3 style={{ margin: '0 0 8px', fontSize: '13px' }}>Step Execution History ({selectedWorkflowId.slice(0, 8)})</h3>
+                  {adminWorkflowDetail.isLoading && <p style={{ fontSize: '12px', color: '#64748b' }}>Loading steps…</p>}
+                  {(adminWorkflowDetail.data?.steps ?? []).length === 0 && !adminWorkflowDetail.isLoading && (
+                    <p style={{ fontSize: '12px', color: '#64748b' }}>No persisted steps recorded.</p>
+                  )}
+                  {(adminWorkflowDetail.data?.steps ?? []).map(step => (
+                    <div key={step.id} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', padding: '6px 0', borderBottom: '1px solid #e2e8f0' }}>
+                      <span><strong>{step.step_index + 1}. {step.step_name}</strong> (<code>{step.step_type}</code>)</span>
+                      <span>
+                        <span className={`status-pill ${step.status === 'failed' || step.status === 'timed_out' ? 'pill-rose' : step.status === 'completed' ? 'pill-green' : 'pill-purple'}`}>{step.status}</span>
+                        {step.error_message ? ` — ${step.error_message}` : ''}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
           </div>
         )}
 
@@ -815,6 +1121,7 @@ export function BackOffice({
                 </div>
               ))}
             </div>
+
           </div>
         )}
 
@@ -881,6 +1188,7 @@ export function BackOffice({
                 </tbody>
               </table>
             </div>
+
           </div>
         )}
 
@@ -952,12 +1260,27 @@ export function BackOffice({
                 </div>
               ))}
             </div>
+
           </div>
         )}
 
         {/* 4C. AI AGENTS CENTER */}
         {activeTab === 'ai_agents' && (
           <div className="swift-stack">
+            <div className="panel" style={{ padding: '20px' }}>
+              <h2 style={{ margin: '0 0 6px', fontSize: '16px' }}>
+                Workspace AI Journey &amp; Live Progress ({workspaces.data?.find(w => w.id === selectedWsId)?.name || 'Selected Workspace'})
+              </h2>
+              <p style={{ margin: '0 0 12px', fontSize: '13px', color: '#64748b' }}>
+                Real-time pipeline view showing what AI agents and workflows are currently executing for the selected client workspace.
+              </p>
+              <Suspense fallback={<PanelSkeleton />}>
+                <ClientWorkflowJourney
+                  workspaceId={selectedWsId}
+                  workspaceName={workspaces.data?.find(w => w.id === selectedWsId)?.name}
+                />
+              </Suspense>
+            </div>
             <div className="panel" style={{ padding: '20px' }}>
               <h2 style={{ margin: '0 0 6px', fontSize: '16px' }}>Independent AI Agents Center (8 Specialized Agents)</h2>
               <p style={{ margin: '0 0 14px', fontSize: '13px', color: '#64748b' }}>
@@ -1064,6 +1387,7 @@ export function BackOffice({
                 </table>
               </div>
             </div>
+
           </div>
         )}
 
@@ -1115,6 +1439,7 @@ export function BackOffice({
                 </table>
               </div>
             </div>
+
           </div>
         )}
 
@@ -1235,6 +1560,7 @@ export function BackOffice({
                 </div>
               )}
             </div>
+
           </div>
         )}
 
@@ -1297,11 +1623,117 @@ export function BackOffice({
                 </tbody>
               </table>
             </div>
+
           </div>
         )}
 
-        {/* 7. APPOINTMENTS & RECOVERY */}
+        {/* 7. B CALENDAR & APPOINTMENTS */}
         {activeTab === 'appointments_recovery' && (
+          <div style={{ display: 'grid', gap: '18px' }}>
+            <div className="panel" style={{ padding: '20px' }}>
+              <div className="panel-head-row" style={{ marginBottom: '12px' }}>
+                <div>
+                  <h2 style={{ margin: 0, fontSize: '16px' }}>Buildicy Calendar (B Calendar) — Premium Entitlements &amp; Control</h2>
+                  <p style={{ margin: '4px 0 0', fontSize: '13px', color: '#64748b' }}>
+                    Enable or revoke paid B Calendar access, AI scheduling capabilities, and granular features per workspace without affecting existing bookings.
+                  </p>
+                </div>
+                {adminBCalendarQuery.data && (
+                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                    <span className={`status-pill ${adminBCalendarQuery.data.entitlement.enabled ? 'pill-green' : 'pill-rose'}`}>
+                      {adminBCalendarQuery.data.entitlement.enabled ? `Active (${adminBCalendarQuery.data.entitlement.plan_tier.toUpperCase()})` : 'Disabled'}
+                    </span>
+                    <span className="status-pill pill-purple">Usage: {adminBCalendarQuery.data.recent_usage_count} events</span>
+                  </div>
+                )}
+              </div>
+              {adminBCalendarQuery.data && (() => {
+                const ent = adminBCalendarQuery.data.entitlement
+                return (
+                  <div style={{ display: 'grid', gap: '12px' }}>
+                    <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
+                      <button
+                        type="button"
+                        className={ent.enabled ? 'secondary-button' : 'site-btn-primary'}
+                        onClick={() =>
+                          saveBCalendarEntitlement({
+                            enabled: !ent.enabled,
+                            plan_tier: !ent.enabled ? (ent.plan_tier === 'none' ? 'pro' : ent.plan_tier) : 'none',
+                            ai_enabled: !ent.enabled ? true : false,
+                            features: ent.features,
+                          })
+                        }
+                      >
+                        {ent.enabled ? 'Revoke B Calendar Access' : 'Activate B Calendar'}
+                      </button>
+                      <select
+                        aria-label="B Calendar plan tier"
+                        value={ent.plan_tier}
+                        disabled={!ent.enabled}
+                        onChange={e =>
+                          saveBCalendarEntitlement({
+                            enabled: ent.enabled,
+                            plan_tier: e.target.value as 'none' | 'pro' | 'enterprise',
+                            ai_enabled: ent.ai_enabled,
+                            features: ent.features,
+                          })
+                        }
+                        style={{ height: '36px', borderRadius: '8px', border: '1px solid #cbd5e1', padding: '0 10px' }}
+                      >
+                        <option value="none">None</option>
+                        <option value="pro">Pro Add-on</option>
+                        <option value="enterprise">Enterprise Add-on</option>
+                      </select>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13px', fontWeight: 600 }}>
+                        <input
+                          type="checkbox"
+                          checked={ent.ai_enabled}
+                          disabled={!ent.enabled}
+                          onChange={e =>
+                            saveBCalendarEntitlement({
+                              enabled: ent.enabled,
+                              plan_tier: ent.plan_tier,
+                              ai_enabled: e.target.checked,
+                              features: ent.features,
+                            })
+                          }
+                        />
+                        AI Capabilities Enabled
+                      </label>
+                    </div>
+                    <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap', paddingTop: '8px', borderTop: '1px solid #f1f5f9', fontSize: '12px' }}>
+                      {[
+                        ['smart_scheduling', 'AI Smart Scheduling'],
+                        ['ai_assistant', 'AI Calendar Assistant'],
+                        ['appointment_intelligence', 'Appointment Intelligence'],
+                        ['no_show_intelligence', 'AI No-Show Intelligence'],
+                        ['daily_briefing', 'AI Daily Briefing'],
+                        ['calendar_optimisation', 'Calendar Optimisation'],
+                        ['google_calendar_sync', 'Google Calendar Sync'],
+                      ].map(([key, label]) => (
+                        <label key={key} style={{ display: 'flex', alignItems: 'center', gap: '5px', cursor: 'pointer' }}>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(ent.features[key])}
+                            disabled={!ent.enabled}
+                            onChange={e =>
+                              saveBCalendarEntitlement({
+                                enabled: ent.enabled,
+                                plan_tier: ent.plan_tier,
+                                ai_enabled: ent.ai_enabled,
+                                features: { ...ent.features, [key]: e.target.checked },
+                              })
+                            }
+                          />
+                          {label}
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                )
+              })()}
+            </div>
+
           <div className="panel" style={{ padding: '20px' }}>
             <div className="panel-head-row" style={{ marginBottom: '14px' }}>
               <div>
@@ -1353,6 +1785,9 @@ export function BackOffice({
                             <button type="button" className="secondary-button" style={{ fontSize: '11px', padding: '4px 8px' }} onClick={() => setRescheduleAptId(a.id)}>
                               Reschedule
                             </button>
+                            <button type="button" className="secondary-button" style={{ fontSize: '11px', padding: '4px 8px' }} onClick={() => setSelectedAdminAptId(selectedAdminAptId === a.id ? null : a.id)}>
+                              History / Override
+                            </button>
                           </div>
                         </td>
                       </tr>
@@ -1361,6 +1796,104 @@ export function BackOffice({
                 </tbody>
               </table>
             </div>
+
+            <div style={{ marginTop: '16px', paddingTop: '14px', borderTop: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                <strong style={{ fontSize: '13px' }}>Admin Cross-Workspace Booking Inspector</strong>
+                <select
+                  aria-label="Filter admin appointments by status"
+                  value={adminAptStatusFilter}
+                  onChange={e => setAdminAptStatusFilter(e.target.value)}
+                  style={{ fontSize: '12px', padding: '4px 8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+                >
+                  <option value="">All Statuses</option>
+                  <option value="pending">Pending</option>
+                  <option value="confirmed">Confirmed</option>
+                  <option value="rescheduled">Rescheduled</option>
+                  <option value="completed">Completed</option>
+                  <option value="no_show">No-Show</option>
+                  <option value="cancelled">Cancelled</option>
+                </select>
+              </div>
+              {adminBookingConfigQuery.data && (
+                <div style={{ fontSize: '12px', padding: '8px 10px', background: '#f8fafc', borderRadius: '6px', border: '1px solid #e2e8f0' }}>
+                  <strong>Workspace Booking Config:</strong> Timezone <code>{adminBookingConfigQuery.data.timezone ?? 'UTC'}</code> · Duration {adminBookingConfigQuery.data.booking_settings?.appointment_duration_minutes ?? 30}m · Buffer {adminBookingConfigQuery.data.booking_settings?.buffer_minutes ?? 10}m · Require Confirm: {String(adminBookingConfigQuery.data.booking_settings?.require_confirmation ?? true)}
+                </div>
+              )}
+              {(adminAppointmentsQuery.data ?? []).length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '12px' }}>
+                  {(adminAppointmentsQuery.data ?? []).slice(0, 8).map(aa => (
+                    <div key={aa.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 10px', background: '#f8fafc', borderRadius: '6px', gap: '8px' }}>
+                      <span><strong>{aa.booking_reference || aa.id.slice(0, 8)}</strong> · {aa.title || 'Consultation'} · {(aa.start_time || aa.scheduled_at) ? new Date(aa.start_time || aa.scheduled_at || '').toLocaleString() : '—'}</span>
+                      <span style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                        <span className="status-pill pill-purple">{aa.status}</span>
+                        <button type="button" className="secondary-button" style={{ fontSize: '11px', padding: '2px 8px' }} onClick={() => setSelectedAdminAptId(aa.id)}>
+                          Inspect
+                        </button>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {selectedAdminAptId && (
+                <div style={{ padding: '12px', background: '#f8fafc', borderRadius: '8px', border: '1px solid #cbd5e1' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                    <strong style={{ fontSize: '13px' }}>Appointment Audit &amp; Override ({selectedAdminAptId})</strong>
+                    <button type="button" className="secondary-button" style={{ fontSize: '11px', padding: '2px 8px' }} onClick={() => setSelectedAdminAptId(null)}>Close</button>
+                  </div>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '10px' }}>
+                    <select value={overrideStatus} onChange={e => setOverrideStatus(e.target.value as typeof overrideStatus)} style={{ fontSize: '12px', padding: '4px 8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}>
+                      <option value="pending">pending</option>
+                      <option value="confirmed">confirmed</option>
+                      <option value="rescheduled">rescheduled</option>
+                      <option value="completed">completed</option>
+                      <option value="no_show">no_show</option>
+                      <option value="cancelled">cancelled</option>
+                    </select>
+                    <input
+                      type="text"
+                      placeholder="Mandatory override reason…"
+                      value={aptOverrideReason}
+                      onChange={e => setAptOverrideReason(e.target.value)}
+                      style={{ flex: 1, minWidth: '200px', fontSize: '12px', padding: '4px 8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+                    />
+                    <button
+                      type="button"
+                      className="site-btn-primary"
+                      style={{ fontSize: '12px', padding: '5px 10px' }}
+                      onClick={async () => {
+                        try {
+                          await api(`/admin/appointments/${selectedAdminAptId}/override`, {
+                            method: 'POST',
+                            body: JSON.stringify({ status: overrideStatus, reason: aptOverrideReason }),
+                          })
+                          setAptOverrideReason('')
+                          qc.invalidateQueries({ queryKey: ['admin-appointments'] })
+                          qc.invalidateQueries({ queryKey: ['admin-appointment-history', selectedAdminAptId] })
+                          qc.invalidateQueries({ queryKey: ['admin-appointments-list'] })
+                          setNotice('Administrative appointment override applied.')
+                        } catch (err) {
+                          setNotice(err instanceof Error ? err.message : 'Override failed.')
+                        }
+                      }}
+                    >
+                      Apply Override
+                    </button>
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '12px' }}>
+                    {(adminAptHistoryQuery.data ?? []).map(h => (
+                      <div key={h.id} style={{ display: 'flex', justifyContent: 'space-between', padding: '4px 8px', background: '#fff', borderRadius: '4px' }}>
+                        <span><strong>{h.event_type}</strong> ({h.actor_type}) {h.previous_status ? `${h.previous_status} → ${h.new_status}` : h.new_status} {h.reason ? `· ${h.reason}` : ''}</span>
+                        <small style={{ color: '#64748b' }}>{new Date(h.created_at).toLocaleString()}</small>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+          </div>
           </div>
         )}
 
@@ -1386,6 +1919,7 @@ export function BackOffice({
                 </div>
               ))}
             </div>
+
           </div>
         )}
 
@@ -1426,6 +1960,7 @@ export function BackOffice({
                 </div>
               ))}
             </div>
+
           </div>
         )}
 
@@ -1465,6 +2000,7 @@ export function BackOffice({
                 </div>
               ))}
             </div>
+
           </div>
         )}
 
@@ -1503,6 +2039,7 @@ export function BackOffice({
                 <li><span><strong>Read-Only Analyst</strong> — Overview & Performance Metrics only</span></li>
               </ul>
             </div>
+
           </div>
         )}
 
@@ -1577,6 +2114,7 @@ export function BackOffice({
                 </table>
               </div>
             </div>
+
           </div>
         )}
       </main>

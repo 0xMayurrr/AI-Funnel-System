@@ -23,12 +23,20 @@ if (DEMO_MODE !== 'true') {
 
 const port = Number(process.env.PORT ?? 8787)
 const { serve } = await import('@hono/node-server')
-serve({ fetch: app.fetch, port }, (info) => console.log(`Buildicy API listening on http://localhost:${info.port}`))
+const server = serve({ fetch: app.fetch, port }, (info) => console.log(`Buildicy API listening on http://localhost:${info.port}`))
 const dispatchEnv={...process.env,SUPABASE_URL:process.env.SUPABASE_URL,SUPABASE_SERVICE_ROLE_KEY:process.env.SUPABASE_SERVICE_ROLE_KEY,RESEND_API_KEY:process.env.RESEND_API_KEY,RESEND_FROM_EMAIL:process.env.RESEND_FROM_EMAIL}
-setInterval(() => {
+const dispatchTimer = setInterval(() => {
   void dispatchDueActions(dispatchEnv)
     .then((result) => {
-      if (result.claimed) logEvent('info', 'scheduled_dispatch', result)
+      if (result.claimed || result.workflows?.claimed) logEvent('info', 'scheduled_dispatch', result)
     })
     .catch((error) => logEvent('error', 'scheduled_dispatch_failed', { error }))
 }, 60_000)
+
+const shutdown = (signal: string) => {
+  logEvent('info', 'node_worker_shutdown', { signal })
+  clearInterval(dispatchTimer)
+  server.close(() => process.exit(0))
+}
+process.on('SIGINT', () => shutdown('SIGINT'))
+process.on('SIGTERM', () => shutdown('SIGTERM'))

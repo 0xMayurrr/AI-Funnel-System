@@ -77,23 +77,46 @@ type WorkflowNode = {
 }
 
 export function ClientWorkflowJourney({
+  workspaceId,
+  workspaceName,
   onRequestChange,
   onNavigateTab,
 }: {
+  workspaceId?: string
+  workspaceName?: string
   onRequestChange?: () => void
   onNavigateTab?: (tab: 'funnels' | 'conversations' | 'leads' | 'appointments' | 'recovery' | 'campaigns' | 'business_profile') => void
 }) {
+  const isAdminScoped = Boolean(workspaceId)
   const [selectedCampaignId, setSelectedCampaignId] = useState<string>('all')
   const [selectedNodeId, setSelectedNodeId] = useState<WorkflowNodeId>('capture')
   const [zoom, setZoom] = useState<number>(100)
 
+  const liveJourneyQuery = useQuery({
+    queryKey: ['wf-live-journey', workspaceId ?? 'self'],
+    queryFn: () =>
+      api<{
+        workspace_id: string
+        workflow_executions: Array<{ id: string; event_type?: string | null; entity_type?: string | null; entity_id?: string | null; state: string; created_at: string }>
+        agent_executions: Array<{ id: string; agent_name?: string; model?: string; execution_mode?: string; validation_status?: string; confidence?: number; latency_ms?: number; created_at: string }>
+        leads?: LeadItem[]
+        appointments?: AppointmentItem[]
+        campaigns?: CampaignItem[]
+        funnels?: Array<{ id: string; name: string; status: string }>
+        tasks?: TaskItem[]
+        summary: { active_workflows: number; completed_workflows: number; failed_workflows: number; agent_runs: number }
+      }>(isAdminScoped ? `/admin/workspaces/${workspaceId}/ai-journey` : '/ai-journey/live'),
+  })
+
   const entitlementsQuery = useQuery({
     queryKey: ['wf-entitlements'],
+    enabled: !isAdminScoped,
     queryFn: () => api<{ code: string; name: string }>('/workspace/entitlements'),
   })
 
   const dnaQuery = useQuery({
     queryKey: ['wf-business-dna'],
+    enabled: !isAdminScoped,
     queryFn: () =>
       api<{
         status?: string
@@ -106,48 +129,56 @@ export function ClientWorkflowJourney({
 
   const campaignsQuery = useQuery({
     queryKey: ['wf-campaigns'],
+    enabled: !isAdminScoped,
     queryFn: () => api<CampaignItem[]>('/campaigns'),
   })
 
   const funnelsQuery = useQuery({
     queryKey: ['wf-funnels'],
+    enabled: !isAdminScoped,
     queryFn: () => api<Array<{ id: string; name: string; status: string }>>('/funnels'),
   })
 
   const leadsQuery = useQuery({
     queryKey: ['wf-leads'],
+    enabled: !isAdminScoped,
     queryFn: () => api<LeadItem[]>('/leads'),
   })
 
   const appointmentsQuery = useQuery({
     queryKey: ['wf-appointments'],
+    enabled: !isAdminScoped,
     queryFn: () => api<AppointmentItem[]>('/appointments'),
   })
 
   const tasksQuery = useQuery({
     queryKey: ['wf-tasks'],
+    enabled: !isAdminScoped,
     queryFn: () => api<TaskItem[]>('/tasks'),
   })
 
-  const campaigns = campaignsQuery.data ?? []
+  const campaigns = isAdminScoped ? (liveJourneyQuery.data?.campaigns ?? []) : (campaignsQuery.data ?? [])
   const selectedCampaign = campaigns.find(c => c.id === selectedCampaignId) ?? null
-  const allLeads = leadsQuery.data ?? []
-  const allAppointments = appointmentsQuery.data ?? []
-  const allTasks = tasksQuery.data ?? []
-  const publishedFunnels = (funnelsQuery.data ?? []).filter(f => f.status === 'published')
+  const allLeads = isAdminScoped ? (liveJourneyQuery.data?.leads ?? []) : (leadsQuery.data ?? [])
+  const allAppointments = isAdminScoped ? (liveJourneyQuery.data?.appointments ?? []) : (appointmentsQuery.data ?? [])
+  const allTasks = isAdminScoped ? (liveJourneyQuery.data?.tasks ?? []) : (tasksQuery.data ?? [])
+  const publishedFunnels = (isAdminScoped ? (liveJourneyQuery.data?.funnels ?? []) : (funnelsQuery.data ?? [])).filter(f => f.status === 'published')
 
   const refreshAll = () => {
-    void Promise.all([
-      campaignsQuery.refetch(),
-      funnelsQuery.refetch(),
-      leadsQuery.refetch(),
-      appointmentsQuery.refetch(),
-      tasksQuery.refetch(),
-      dnaQuery.refetch(),
-    ])
+    void liveJourneyQuery.refetch()
+    if (!isAdminScoped) {
+      void Promise.all([
+        campaignsQuery.refetch(),
+        funnelsQuery.refetch(),
+        leadsQuery.refetch(),
+        appointmentsQuery.refetch(),
+        tasksQuery.refetch(),
+        dnaQuery.refetch(),
+      ])
+    }
   }
 
-  const businessName = dnaQuery.data?.dna?.business_profile?.business_name || 'Client Workspace'
+  const businessName = workspaceName || dnaQuery.data?.dna?.business_profile?.business_name || 'Client Workspace'
   const packageCode = (entitlementsQuery.data?.code ?? 'growth').toUpperCase()
   const packageName = entitlementsQuery.data?.name ?? 'Growth'
 
@@ -501,6 +532,43 @@ export function ClientWorkflowJourney({
             </button>
           )}
         </div>
+      </div>
+
+      {/* Live AI & Workflow Execution Progress */}
+      <div className="panel" style={{ padding: '16px', marginTop: '14px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginBottom: '10px' }}>
+          <strong style={{ fontSize: '14px' }}>Live AI &amp; Workflow Progress ({businessName})</strong>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', fontSize: '12px' }}>
+            <span className="status-pill pill-purple">Active Workflows: {liveJourneyQuery.data?.summary.active_workflows ?? 0}</span>
+            <span className="status-pill pill-green">Completed: {liveJourneyQuery.data?.summary.completed_workflows ?? 0}</span>
+            <span className="status-pill pill-rose">Failed: {liveJourneyQuery.data?.summary.failed_workflows ?? 0}</span>
+            <span className="status-pill pill-amber">AI Agent Runs: {liveJourneyQuery.data?.summary.agent_runs ?? 0}</span>
+          </div>
+        </div>
+        {(liveJourneyQuery.data?.workflow_executions ?? []).length === 0 && (liveJourneyQuery.data?.agent_executions ?? []).length === 0 ? (
+          <p style={{ margin: 0, fontSize: '12px', color: '#64748b' }}>No AI agent or workflow executions recorded yet for this workspace.</p>
+        ) : (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '12px', fontSize: '12px' }}>
+            <div>
+              <strong style={{ display: 'block', marginBottom: '6px', color: '#334155' }}>Recent Workflow Executions</strong>
+              {(liveJourneyQuery.data?.workflow_executions ?? []).slice(0, 5).map((wf) => (
+                <div key={wf.id} style={{ display: 'flex', justifyContent: 'space-between', padding: '4px 0', borderBottom: '1px solid #f1f5f9' }}>
+                  <span><code>{wf.event_type || 'workflow'}</code></span>
+                  <span className="status-pill pill-purple">{wf.state}</span>
+                </div>
+              ))}
+            </div>
+            <div>
+              <strong style={{ display: 'block', marginBottom: '6px', color: '#334155' }}>Recent AI Agent Activity</strong>
+              {(liveJourneyQuery.data?.agent_executions ?? []).slice(0, 5).map((ag) => (
+                <div key={ag.id} style={{ display: 'flex', justifyContent: 'space-between', padding: '4px 0', borderBottom: '1px solid #f1f5f9' }}>
+                  <span><code>{ag.agent_name || 'agent'}</code> ({ag.execution_mode || 'fallback'})</span>
+                  <span className="status-pill pill-green">{ag.validation_status || 'validated'}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   )

@@ -18,9 +18,12 @@ import { api } from '../App'
 const ClientWorkflowJourney = lazy(() => import('./ClientWorkflowJourney').then(m => ({ default: m.ClientWorkflowJourney })))
 const BusinessDnaPanel = lazy(() => import('../components/BusinessDnaPanel').then(m => ({ default: m.BusinessDnaPanel })))
 const IntegrationHub = lazy(() => import('../admin/IntegrationHub').then(m => ({ default: m.IntegrationHub })))
+const BuildicyCalendarPanel = lazy(() => import('../components/BuildicyCalendarPanel').then(m => ({ default: m.BuildicyCalendarPanel })))
+const EmailChannelPanel = lazy(() => import('../components/EmailChannelPanel').then(m => ({ default: m.EmailChannelPanel })))
 
 type ClientTab =
   | 'overview'
+  | 'b_calendar'
   | 'business_profile'
   | 'integrations'
   | 'funnels'
@@ -414,6 +417,7 @@ export function ClientPortal({
     { id: 'campaigns', label: 'Campaigns', icon: Activity, badge: campaignsQuery.data?.length ?? 0 },
     { id: 'leads', label: 'Leads', icon: Users, badge: liveLeads.length },
     { id: 'appointments', label: 'Bookings', icon: Calendar, badge: appointments.length },
+    { id: 'b_calendar', label: 'B Calendar', icon: Sparkles },
     { id: 'recovery', label: 'Follow-ups & Recovery', icon: RefreshCw },
     { id: 'journey', label: 'AI Journey', icon: GitBranch },
     { id: 'performance', label: 'Analytics', icon: TrendingUp },
@@ -716,8 +720,11 @@ export function ClientPortal({
                 <div><small>Timeline</small><strong>{selectedLead.timeline}</strong></div>
                 <div><small>Financing</small><strong>{selectedLead.financing_status}</strong></div>
               </div>
+              <p style={{ fontSize: '12px', color: '#64748b', margin: '0 0 8px' }}>
+                Source: <strong>{selectedLead.source}</strong> · Created: <strong>{new Date(selectedLead.created_at).toLocaleString()}</strong>
+              </p>
               <p style={{ fontSize: '13px', color: '#334155', lineHeight: 1.55 }}>
-                <strong>Qualification Summary:</strong> {selectedLead.service}
+                <strong>Enquiry &amp; Summary:</strong> {selectedLead.service}
               </p>
               {selectedLead.notes && (
                 <p style={{ fontSize: '13px', color: '#475569', background: '#f8fafc', padding: '10px 12px', borderRadius: '8px' }}>
@@ -759,6 +766,7 @@ export function ClientPortal({
                   type="button"
                   className="secondary-button"
                   disabled={qualifyingLead}
+                  title="Optional: re-evaluate this lead against your latest approved Business DNA after updating lead info or rules"
                   onClick={async () => {
                     setQualifyingLead(true)
                     try {
@@ -766,15 +774,15 @@ export function ClientPortal({
                       qc.invalidateQueries({ queryKey: ['client-leads'] })
                       qc.invalidateQueries({ queryKey: ['lead-evaluations', selectedLead.id] })
                       const statusLabel = (res.qualification_status ?? res.classification).replace(/_/g, ' ')
-                      setNotice(`AI Qualification: ${statusLabel} (${res.score}/100)${res.dna_version ? ` · DNA v${res.dna_version}` : ''}`)
+                      setNotice(`AI Re-evaluation: ${statusLabel} (${res.score}/100)${res.dna_version ? ` · DNA v${res.dna_version}` : ''}`)
                     } catch (err) {
-                      setNotice(err instanceof Error ? err.message : 'Failed to qualify lead.')
+                      setNotice(err instanceof Error ? err.message : 'Failed to re-evaluate lead.')
                     } finally {
                       setQualifyingLead(false)
                     }
                   }}
                 >
-                  {qualifyingLead ? 'Evaluating…' : 'Run AI Qualify'}
+                  {qualifyingLead ? 'Re-evaluating…' : 'Re-evaluate'}
                 </button>
                 <button
                   type="button"
@@ -827,7 +835,7 @@ export function ClientPortal({
                   <p style={{ fontSize: '12px', color: '#dc2626' }}>Unable to load qualification history.</p>
                 ) : !leadEvaluationsQuery.data?.length ? (
                   <p style={{ fontSize: '12px', color: '#64748b', background: '#f8fafc', padding: '10px 12px', borderRadius: '8px' }}>
-                    Not yet evaluated against your approved Business DNA. Click <strong>Run AI Qualify</strong> to evaluate and score this lead.
+                    Automatic AI evaluation is pending or awaiting an approved Business DNA. New enquiries are evaluated automatically; use <strong>Re-evaluate</strong> only after updating lead details or Business DNA.
                   </p>
                 ) : (() => {
                   const latest = leadEvaluationsQuery.data[0]
@@ -837,6 +845,14 @@ export function ClientPortal({
                       : latest.qualification_status === 'disqualified'
                         ? 'pill-rose'
                         : 'pill-amber'
+                  const suggestedNextAction =
+                    latest.qualification_status === 'qualified'
+                      ? 'Ready for booking'
+                      : latest.qualification_status === 'needs_more_info'
+                        ? 'Collect missing details'
+                        : latest.qualification_status === 'disqualified'
+                          ? 'Not eligible for normal booking'
+                          : 'Review manually'
                   const breakdownEntries: Array<[string, number, number]> = [
                     ['Budget Fit', Number(latest.score_breakdown?.budget_fit ?? 0), 25],
                     ['Service Fit', Number(latest.score_breakdown?.service_fit ?? 0), 20],
@@ -852,10 +868,17 @@ export function ClientPortal({
                           {latest.qualification_status.replace(/_/g, ' ').toUpperCase()}
                         </span>
                         <span className="status-pill pill-purple">Score: {latest.score}/100</span>
+                        <span className="status-pill pill-purple">Next: {suggestedNextAction}</span>
                         <span style={{ fontSize: '12px', color: '#64748b' }}>
                           Confidence: {Math.round((latest.confidence ?? 0) * 100)}%
+                          {latest.created_at ? ` · Evaluated ${new Date(latest.created_at).toLocaleString()}` : ''}
                         </span>
                       </div>
+                      {latest.reasoning_summary && (
+                        <p style={{ margin: 0, fontSize: '12px', color: '#334155', background: '#f8fafc', padding: '8px 10px', borderRadius: '6px' }}>
+                          <strong>AI Assessment Summary:</strong> {latest.reasoning_summary}
+                        </p>
+                      )}
 
                       <div className="dna-summary-grid">
                         {breakdownEntries.map(([label, val, max]) => (
@@ -1054,6 +1077,16 @@ export function ClientPortal({
               </div>
             )}
           </div>
+        )}
+
+        {/* 4A. BUILDICY CALENDAR (B CALENDAR) */}
+        {activeTab === 'b_calendar' && (
+          <Suspense fallback={<PanelSkeleton />}>
+            <BuildicyCalendarPanel
+              leads={liveLeads.map((l) => ({ id: l.id, name: l.name }))}
+              onOpenStandardBookings={() => setActiveTab('appointments')}
+            />
+          </Suspense>
         )}
 
         {/* 4. APPOINTMENTS */}
@@ -1615,6 +1648,7 @@ export function ClientPortal({
           <div className="swift-stack">
             <Suspense fallback={<PanelSkeleton rows={4} title="Loading Integrations" />}>
               <IntegrationHub workspaceId={sessionStorage.getItem('buildicy_workspace_id') ?? localStorage.getItem('buildicy_workspace_id') ?? '00000000-0000-4000-8000-000000000001'} />
+              <EmailChannelPanel />
             </Suspense>
             <div className="panel" style={{ padding: '20px' }}>
               <h3 style={{ margin: '0 0 8px', fontSize: '15px' }}>Calendar & Email Provider Status</h3>

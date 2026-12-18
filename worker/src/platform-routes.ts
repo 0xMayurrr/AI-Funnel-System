@@ -1,5 +1,6 @@
 import { Hono } from 'hono'
 import { z } from 'zod'
+import { ingestWorkflowEvent } from './workflow-engine.ts'
 import {
   campaignCreateSchema,
   followUpTaskCreateSchema,
@@ -794,6 +795,16 @@ export function createPlatformRoutes<TEnv extends SupabaseEnv>(deps: PlatformRou
           }),
         })
         await deps.recordNotification?.(env, actor.workspaceId, 'handover', 'Human Handover Requested', parsed.data.reason)
+        await ingestWorkflowEvent(env, {
+          workspace_id: actor.workspaceId,
+          event_type: 'conversation.human_handover',
+          entity_type: 'lead',
+          entity_id: leadId,
+          source: 'conversation_handover',
+          idempotency_key: `handover:${actor.workspaceId}:${leadId}:${now}`,
+          schema_version: '1.0',
+          payload: { lead_id: leadId, reason: parsed.data.reason },
+        }).catch(() => undefined)
         return c.json({ data: { status: 'waiting_human', ai_paused: true, task: taskRows[0] ?? null } })
       }
 
@@ -817,6 +828,16 @@ export function createPlatformRoutes<TEnv extends SupabaseEnv>(deps: PlatformRou
       }
       memoryTasks.unshift(task)
       await deps.recordNotification?.(env, actor.workspaceId, 'handover', 'Human Handover Requested', parsed.data.reason)
+      await ingestWorkflowEvent(env, {
+        workspace_id: actor.workspaceId,
+        event_type: 'conversation.human_handover',
+        entity_type: 'lead',
+        entity_id: leadId,
+        source: 'conversation_handover',
+        idempotency_key: `handover:${actor.workspaceId}:${leadId}:${now}`,
+        schema_version: '1.0',
+        payload: { lead_id: leadId, reason: parsed.data.reason },
+      }).catch(() => undefined)
       return c.json({ data: { status: 'waiting_human', ai_paused: true, task } })
     } catch (error) { return deps.errorResponse(c, error) }
   })
@@ -843,51 +864,7 @@ export function createPlatformRoutes<TEnv extends SupabaseEnv>(deps: PlatformRou
     } catch (error) { return deps.errorResponse(c, error) }
   })
 
-  // ----------------------------------------------------------------------------
-  // 6. Appointment Confirmation & Cancellation (Mode B / Mode A)
-  // ----------------------------------------------------------------------------
-  router.post('/appointments/:id/confirm', async (c) => {
-    const env = deps.localEnv(c.env)
-    const id = c.req.param('id')
-    try {
-      const actor = await deps.requireActor(c, 'leads.manage', 'ai_funnel')
-      if (configured(env)) {
-        const rows = await supabaseRequest<Array<Record<string, unknown>>>(env, actor.accessToken, `/rest/v1/appointments?id=eq.${id}&workspace_id=eq.${actor.workspaceId}`, {
-          method: 'PATCH',
-          headers: { Prefer: 'return=representation' },
-          body: JSON.stringify({ status: 'confirmed', confirmation_source: 'human_operator' }),
-        })
-        if (!rows[0]) return c.json({ error: { code: 'APPOINTMENT_NOT_FOUND', message: 'Appointment not found.' } }, 404)
-        return c.json({ data: rows[0] })
-      }
-      const apt = deps.memoryAppointments.find(a => a.id === id && a.workspace_id === actor.workspaceId)
-      if (!apt) return c.json({ error: { code: 'APPOINTMENT_NOT_FOUND', message: 'Appointment not found.' } }, 404)
-      apt.status = 'CONFIRMED'
-      return c.json({ data: apt })
-    } catch (error) { return deps.errorResponse(c, error) }
-  })
-
-  router.post('/appointments/:id/cancel', async (c) => {
-    const env = deps.localEnv(c.env)
-    const id = c.req.param('id')
-    const body = await c.req.json().catch(() => ({})) as { reason?: string }
-    try {
-      const actor = await deps.requireActor(c, 'leads.manage', 'ai_funnel')
-      if (configured(env)) {
-        const rows = await supabaseRequest<Array<Record<string, unknown>>>(env, actor.accessToken, `/rest/v1/appointments?id=eq.${id}&workspace_id=eq.${actor.workspaceId}`, {
-          method: 'PATCH',
-          headers: { Prefer: 'return=representation' },
-          body: JSON.stringify({ status: 'cancelled', cancellation_reason: body.reason ?? 'Cancelled by operator', cancelled_at: new Date().toISOString() }),
-        })
-        if (!rows[0]) return c.json({ error: { code: 'APPOINTMENT_NOT_FOUND', message: 'Appointment not found.' } }, 404)
-        return c.json({ data: rows[0] })
-      }
-      const apt = deps.memoryAppointments.find(a => a.id === id && a.workspace_id === actor.workspaceId)
-      if (!apt) return c.json({ error: { code: 'APPOINTMENT_NOT_FOUND', message: 'Appointment not found.' } }, 404)
-      apt.status = 'CANCELLED'
-      return c.json({ data: apt })
-    } catch (error) { return deps.errorResponse(c, error) }
-  })
+  // Appointment confirmation and cancellation are handled by scheduler-routes.ts
 
   // ----------------------------------------------------------------------------
   // 7. Data-Grounded Conversion Intelligence (Persisted Funnel Diagnostics)
