@@ -349,22 +349,22 @@ begin
   -- Real Estate Leads
   insert into public.leads (id, workspace_id, name, email_normalized, phone_normalized, company, service, status, source)
   values
-    ('00000000-0000-4000-l000-000000000001', ws_id, 'Marcus Vance', 'marcus.vance@vancerealty.com', '+13055550192', 'Vance Luxury Estates', 'Looking to buy a 4-bedroom beachfront villa in Miami. Budget approved up to $3.5M. Ready to close within 30 days.', 'qualified', 'luxury-villa-inquiry'),
-    ('00000000-0000-4000-l000-000000000002', ws_id, 'Sophia Martinez', 'smartinez@skylineholdings.io', '+13055550148', 'Skyline Commercial Holdings', 'Seeking a 12-unit multi-family apartment complex for 1031 tax exchange. Capital ready: $4.2M.', 'booked', 'luxury-villa-inquiry'),
-    ('00000000-0000-4000-l000-000000000003', ws_id, 'David Sterling', 'd.sterling@sterlinginvestments.net', '+13055550177', 'Sterling Capital', 'Interested in downtown penthouse listings under $2M. Pre-approved mortgage letter in hand.', 'contacted', 'downtown-penthouse-tour'),
-    ('00000000-0000-4000-l000-000000000004', ws_id, 'Elena Rostova', 'elena.rostova@gmail.com', '+13055550133', 'Private Buyer', 'Looking for 1-bed condo rentals under $1,200/mo. Student visa.', 'unqualified', 'downtown-penthouse-tour'),
-    ('00000000-0000-4000-l000-000000000005', ws_id, 'Jonathan Hayes', 'jhayes@apexproperties.org', '+13055550111', 'Apex Realty Partners', 'Commercial office floor space acquisition (10,000 sq ft). Budget: $50k/mo lease.', 'new', 'luxury-villa-inquiry')
+    ('00000000-0000-4000-1000-000000000001', ws_id, 'Marcus Vance', 'marcus.vance@vancerealty.com', '+13055550192', 'Vance Luxury Estates', 'Looking to buy a 4-bedroom beachfront villa in Miami. Budget approved up to $3.5M. Ready to close within 30 days.', 'qualified', 'luxury-villa-inquiry'),
+    ('00000000-0000-4000-1000-000000000002', ws_id, 'Sophia Martinez', 'smartinez@skylineholdings.io', '+13055550148', 'Skyline Commercial Holdings', 'Seeking a 12-unit multi-family apartment complex for 1031 tax exchange. Capital ready: $4.2M.', 'booked', 'luxury-villa-inquiry'),
+    ('00000000-0000-4000-1000-000000000003', ws_id, 'David Sterling', 'd.sterling@sterlinginvestments.net', '+13055550177', 'Sterling Capital', 'Interested in downtown penthouse listings under $2M. Pre-approved mortgage letter in hand.', 'contacted', 'downtown-penthouse-tour'),
+    ('00000000-0000-4000-1000-000000000004', ws_id, 'Elena Rostova', 'elena.rostova@gmail.com', '+13055550133', 'Private Buyer', 'Looking for 1-bed condo rentals under $1,200/mo. Student visa.', 'unqualified', 'downtown-penthouse-tour'),
+    ('00000000-0000-4000-1000-000000000005', ws_id, 'Jonathan Hayes', 'jhayes@apexproperties.org', '+13055550111', 'Apex Realty Partners', 'Commercial office floor space acquisition (10,000 sq ft). Budget: $50k/mo lease.', 'new', 'luxury-villa-inquiry')
   on conflict (workspace_id, id) do nothing;
 
   -- Knowledge Base
   insert into public.knowledge_sources (id, workspace_id, name, source_type, status)
-  values ('00000000-0000-4000-k000-000000000001', ws_id, 'Prestige Realty Guidelines', 'text', 'active')
+  values ('00000000-0000-4000-b000-000000000001', ws_id, 'Prestige Realty Guidelines', 'text', 'active')
   on conflict (workspace_id, id) do nothing;
 
   insert into public.knowledge_documents (id, workspace_id, source_id, title, content, approved)
   values
-    ('00000000-0000-4000-d000-000000000001', ws_id, '00000000-0000-4000-k000-000000000001', 'Prestige Realty - Buyer Qualification & Rules', 'Prestige Realty represents luxury residential and commercial assets in South Florida. Minimum purchasing budget for private showings is $1,000,000. Verified proof of funds or mortgage pre-approval from an approved tier-1 lender is required for off-market listings. Standard buyer closing timeline is 30 to 60 days. Rental inquiries under $5,000/mo are disqualified from agent showings.', true),
-    ('00000000-0000-4000-d000-000000000002', ws_id, '00000000-0000-4000-k000-000000000001', 'Off-Market Inventory & Commission Guidelines', 'Exclusive 5-bedroom waterfront villas in Star Island and Palm Beach range from $3.5M to $12M. Commercial multi-family cap rates range between 5.8% and 7.2%. AI WhatsApp assistant should offer Calendly private tour links only to leads with confirmed budget exceeding $1.5M.', true)
+    ('00000000-0000-4000-d000-000000000001', ws_id, '00000000-0000-4000-b000-000000000001', 'Prestige Realty - Buyer Qualification & Rules', 'Prestige Realty represents luxury residential and commercial assets in South Florida. Minimum purchasing budget for private showings is $1,000,000. Verified proof of funds or mortgage pre-approval from an approved tier-1 lender is required for off-market listings. Standard buyer closing timeline is 30 to 60 days. Rental inquiries under $5,000/mo are disqualified from agent showings.', true),
+    ('00000000-0000-4000-d000-000000000002', ws_id, '00000000-0000-4000-b000-000000000001', 'Off-Market Inventory & Commission Guidelines', 'Exclusive 5-bedroom waterfront villas in Star Island and Palm Beach range from $3.5M to $12M. Commercial multi-family cap rates range between 5.8% and 7.2%. AI WhatsApp assistant should offer Calendly private tour links only to leads with confirmed budget exceeding $1.5M.', true)
   on conflict (workspace_id, id) do nothing;
 
   -- Client Change Requests Queue
