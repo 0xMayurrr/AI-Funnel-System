@@ -1,58 +1,46 @@
-# Buildicy — Team Git & Environment Rules
+# Buildicy Team Workflow
 
-## Branches
+## 3 Environments — What Each One Is
 
-| Branch | Purpose | Deploys To | Supabase |
-|--------|---------|------------|---------|
-| `main` | Production — real clients | Production URL | rzihskquvwuyylusslws |
-| `staging` | Team testing — before going live | Staging URL | rfwgsfbvjwgdshxjlohn |
-| `feature/*` | Your individual work | Local only | None (demo mode) |
-
----
-
-## Rules — Read This Before You Push Anything
-
-1. **NEVER push directly to `main`** — only the lead dev merges to main
-2. **Always branch off `staging`** for new features
-3. **Test on staging first** — if it works on staging, it goes to main
-4. **Never put real client data in staging** — use test data only
+| Environment | Branch | Supabase Project | Command | Who Uses It |
+|---|---|---|---|---|
+| **Local** | any | None (fake in-memory data) | `npm run dev:local` | Everyone for UI work |
+| **Staging** | `staging` | `rfwgsfbvjwgdshxjlohn` | `npm run dev:staging` | Team testing against real DB |
+| **Production** | `main` | `rzihskquvwuyylusslws` | `npm run dev` | Live client-facing app |
 
 ---
 
-## Your Daily Workflow
+## Simple Rule: Which Branch to Push To
 
-### Starting a new feature
-```bash
+- Working on a **new feature or fix**? → push to `staging`
+- Feature is **tested and confirmed working**? → merge `staging` into `main`
+- **Never push directly to `main`** unless it's an emergency hotfix
+
+---
+
+## Daily Workflow
+
+### 1. Starting work
+```sh
 git checkout staging
 git pull origin staging
-git checkout -b feature/your-feature-name
+npm run dev:local        # UI work (no real DB needed)
 ```
 
-### Running locally (no Supabase needed)
-```bash
-npm run dev:local
-# DEMO_MODE=true — fake data, works offline
+### 2. Testing against real database
+```sh
+npm run dev:staging      # connects to staging Supabase
 ```
 
-### Running against staging Supabase (real DB test)
-```bash
-npm run dev:staging
-# Uses .env.staging — rfwgsfbvjwgdshxjlohn Supabase
-```
-
-### When your feature is ready
-```bash
+### 3. Pushing your changes
+```sh
 git add .
-git commit -m "feat: describe what you built"
-git push origin feature/your-feature-name
-# Then open a Pull Request → staging branch on GitHub
+git commit -m "feat: your change description"
+git push origin staging
 ```
 
-### Lead dev only — pushing to production
-```bash
-git checkout staging
-git pull origin staging
-# test everything works
+### 4. Releasing to production (only team lead does this)
+```sh
 git checkout main
 git merge staging
 git push origin main
@@ -60,31 +48,42 @@ git push origin main
 
 ---
 
-## Environment Commands
+## Environment Files (never commit these)
 
-| Command | What it does |
-|---------|-------------|
-| `npm run dev:local` | Local dev, DEMO_MODE=true, no Supabase |
-| `npm run dev:staging` | Local dev, hits staging Supabase |
-| `npm run dev` | Local dev, hits PRODUCTION Supabase ⚠️ |
-| `npm run start:staging` | Start API with staging env |
+| File | Used By |
+|---|---|
+| `.env.local` | `npm run dev:local` — DEMO_MODE=true, no Supabase |
+| `.env.staging` | `npm run dev:staging` — staging Supabase |
+| `.env` | `npm run dev` — production Supabase |
 
-> ⚠️ `npm run dev` hits production DB — only lead dev should use this
-
----
-
-## If You Break Staging
-
-That's fine — staging is meant to be broken.
-
-Just reset it:
-1. Go to staging Supabase SQL editor
-2. Run `supabase_bootstrap.sql` again
-3. Everything resets to clean test data
+These files are in `.gitignore` — they will never be pushed to GitHub. Each team member gets these files shared privately (e.g. via WhatsApp or Notion).
 
 ---
 
-## Contacts
+## First Time Setup (new team member)
 
-- Production issues → ping lead dev immediately
-- Staging issues → fix it yourself, it's fine
+```sh
+git clone https://github.com/0xMayurrr/AI-Funnel-System.git
+cd AI-Funnel-System
+npm ci
+# paste the .env.local and .env.staging files shared by team lead
+npm run dev:local
+```
+
+---
+
+## Supabase Bootstrap (staging DB setup — one time only)
+
+1. Go to https://supabase.com/dashboard/project/rfwgsfbvjwgdshxjlohn/sql
+2. Open `supabase_bootstrap.sql` from the repo root
+3. Paste contents → click **Run**
+4. Done — all tables, demo accounts, and seed data are created
+
+---
+
+## Demo Login Credentials
+
+| Portal | URL | Email | Password |
+|---|---|---|---|
+| Agency Back Office | `/admin` | `admin@buildicy.com` | `Password123!` |
+| Client Portal | `/` | `client@prestigerealty.com` | `Password123!` |
